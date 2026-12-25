@@ -17,6 +17,14 @@ pub struct Size {
 }
 
 impl Size {
+    pub const ZERO: Self = Self {
+        width: 0.0,
+        height: 0.0,
+    };
+    pub const INFINITY: Self = Self {
+        width: f32::INFINITY,
+        height: f32::INFINITY,
+    };
     pub const fn new(width: f32, height: f32) -> Self {
         Self { width, height }
     }
@@ -49,6 +57,18 @@ impl Rect {
 
     pub fn is_empty(self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn intersection(self, other: Self) -> Self {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        Self::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+    }
+
+    pub fn translated(self, x: f32, y: f32) -> Self {
+        Self::new(self.x + x, self.y + y, self.width, self.height)
     }
 }
 

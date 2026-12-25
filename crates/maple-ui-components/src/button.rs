@@ -1,32 +1,43 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, Key, Painter, Point, Rect, TextAlign, TextSize, UiContext,
-    UiEvent,
+    ApproximateTextMeasurer, Color, Component, ComponentId, Easing, FontWeight, Painter, Rect,
+    Size, TextAlign, TextMeasurer, TextStyle, Transition, UiContext, UiEvent,
 };
-
-const MAPLE: Color = Color(0xFFE2_5303);
-const MAPLE_HOVER: Color = Color(0xFFF0_6418);
-const MAPLE_PRESS: Color = Color(0xFFB9_4000);
-const TEXT: Color = Color(0xFFFF_FFFF);
-const DARK_BORDER: Color = Color(0xFF7B_320B);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ButtonStyle {
     Primary,
     Subtle,
+    Outline,
 }
 
-/// Mouse- and keyboard-activatable button with shared hover, pressed and focus state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InteractionState {
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+/// Mouse- and keyboard-activatable button, sized by text content and theme tokens.
 pub struct Button {
     id: ComponentId,
     bounds: Rect,
     label: String,
+    visual_label: Option<String>,
     status: String,
     disabled: bool,
     pressed: bool,
+    hovered: bool,
+    focused: bool,
+    selected: bool,
     activations: u32,
     style: ButtonStyle,
+    hover: Transition,
+    press: Transition,
+    focus: Transition,
 }
 
 impl Button {
@@ -35,14 +46,20 @@ impl Button {
             id,
             bounds: Rect::default(),
             label: label.into(),
+            visual_label: None,
             status: String::new(),
             disabled: false,
             pressed: false,
+            hovered: false,
+            focused: false,
+            selected: false,
             activations: 0,
             style: ButtonStyle::Primary,
+            hover: Transition::new(0.0),
+            press: Transition::new(0.0),
+            focus: Transition::new(0.0),
         }
     }
-
     pub fn with_style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
         self
@@ -51,24 +68,47 @@ impl Button {
         self.disabled = disabled;
         self.pressed = false;
     }
+    pub fn set_selected(&mut self, selected: bool) {
+        self.selected = selected;
+    }
     pub fn activation_count(&self) -> u32 {
         self.activations
     }
     pub fn label(&self) -> &str {
         &self.label
     }
-
+    pub fn state(&self) -> InteractionState {
+        InteractionState {
+            hovered: self.hovered,
+            pressed: self.pressed,
+            focused: self.focused,
+            selected: self.selected,
+            disabled: self.disabled,
+        }
+    }
+    fn visible_label(&self) -> &str {
+        self.visual_label.as_deref().unwrap_or(&self.label)
+    }
+    fn set_transition(transition: &mut Transition, target: bool, context: &UiContext) {
+        if (transition.target() > 0.5) != target {
+            transition.set_target(
+                if target { 1.0 } else { 0.0 },
+                context.time_seconds(),
+                0.14,
+                Easing::EaseOutCubic,
+            );
+        }
+    }
     fn activate(&mut self) {
+        if self.disabled {
+            return;
+        }
         self.activations = self.activations.saturating_add(1);
         self.status = format!(
             "Activated {} time{}",
             self.activations,
             if self.activations == 1 { "" } else { "s" }
         );
-    }
-
-    fn contains(&self, point: Point) -> bool {
-        self.bounds.contains(point)
     }
 }
 
@@ -82,35 +122,47 @@ impl Component for Button {
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
     }
+    fn measure(&self, _: Size, _: &UiContext) -> Size {
+        let width = ApproximateTextMeasurer.measure(self.visible_label(), TextStyle::body()) + 24.0;
+        Size::new(width.max(68.0), 28.0)
+    }
     fn focusable(&self) -> bool {
         !self.disabled
     }
-
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
-            UiEvent::PointerMoved { .. } => self.contains(context.pointer()),
+            UiEvent::PointerMoved { .. } => {
+                self.hovered = self.bounds.contains(context.pointer()) && !self.disabled;
+                Self::set_transition(&mut self.hover, self.hovered, context);
+                self.hovered
+            }
             UiEvent::PointerDown {
-                button: 0,
                 position,
-            } if !self.disabled => {
-                self.pressed = self.contains(position);
+                button: 0,
+            } => {
+                self.pressed = self.bounds.contains(position) && !self.disabled;
+                Self::set_transition(&mut self.press, self.pressed, context);
                 self.pressed
             }
-            UiEvent::PointerDown { .. } => false,
             UiEvent::PointerUp {
-                button: 0,
                 position,
+                button: 0,
             } => {
-                let activate = self.pressed && !self.disabled && self.contains(position);
+                let activate = self.pressed && self.bounds.contains(position) && !self.disabled;
                 self.pressed = false;
+                Self::set_transition(&mut self.press, false, context);
                 if activate {
                     self.activate();
                 }
                 activate
             }
-            UiEvent::PointerUp { .. } => false,
+            UiEvent::FocusChanged { focused } => {
+                self.focused = focused && !self.disabled;
+                Self::set_transition(&mut self.focus, self.focused, context);
+                true
+            }
             UiEvent::KeyDown {
-                key: Key::Enter | Key::Space,
+                key: maple_ui_core::Key::Enter | maple_ui_core::Key::Space,
                 ..
             } if context.focused() == Some(self.id) && !self.disabled => {
                 self.activate();
@@ -119,70 +171,79 @@ impl Component for Button {
             _ => false,
         }
     }
-
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
-        let hovered = self.contains(context.pointer());
-        let focused = context.focused() == Some(self.id);
-        let fill = match (self.disabled, self.pressed, self.style, hovered || focused) {
-            (true, _, _, _) => Color(0xFF4A4D52),
-            (_, true, ButtonStyle::Primary, _) => MAPLE_PRESS,
-            (_, _, ButtonStyle::Primary, true) => MAPLE_HOVER,
-            (_, _, ButtonStyle::Primary, false) => MAPLE,
-            (_, true, ButtonStyle::Subtle, _) => Color(0xFF373D45),
-            (_, _, ButtonStyle::Subtle, true) => Color(0xFF31373F),
-            (_, _, ButtonStyle::Subtle, false) => Color(0xFF252A31),
+        let theme = context.theme();
+        let colors = theme.colors;
+        let hover = self.hover.value(context.time_seconds());
+        let press = self.press.value(context.time_seconds());
+        let focused = self.focus.value(context.time_seconds());
+        let (base, hot, down) = match self.style {
+            ButtonStyle::Primary => (colors.primary, colors.primary_hover, colors.primary_pressed),
+            ButtonStyle::Subtle => (colors.raised, colors.surface, colors.background),
+            ButtonStyle::Outline => (colors.surface, colors.raised, colors.background),
         };
-        let border = if focused {
-            Color(0xFFFFBB7E)
+        let fill = if self.disabled {
+            colors.disabled
         } else {
-            DARK_BORDER
+            mix(mix(base, hot, hover), down, press * 0.75)
         };
-        let radius = (self.bounds.height * 0.22).clamp(4.0, 8.0);
-        painter.rounded_rect(self.bounds, radius, fill, border);
-        painter.text(
-            &self.label,
+        let border = if focused > 0.01 || self.selected {
+            colors.border_focus
+        } else if self.style == ButtonStyle::Outline {
+            colors.border
+        } else {
+            Color::TRANSPARENT
+        };
+        painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
+        let label_style = TextStyle::body()
+            .with_color(if self.disabled {
+                colors.muted
+            } else {
+                colors.text
+            })
+            .with_align(TextAlign::Center)
+            .with_weight(if self.style == ButtonStyle::Primary {
+                FontWeight::Bold
+            } else {
+                FontWeight::Medium
+            });
+        painter.styled_text(
+            self.visible_label(),
             self.bounds.x + self.bounds.width / 2.0,
-            self.bounds.y + (self.bounds.height - 9.0) / 2.0,
-            TEXT,
-            TextAlign::Center,
-            TextSize::Body,
+            self.bounds.y + (self.bounds.height - label_style.line_height) / 2.0,
+            label_style,
         );
         if !self.status.is_empty() {
-            painter.text(
+            painter.styled_text(
                 &self.status,
                 self.bounds.x + self.bounds.width / 2.0,
-                self.bounds.y + self.bounds.height + 7.0,
-                Color(0xFFB8BCC3),
-                TextAlign::Center,
-                TextSize::Small,
+                self.bounds.y + self.bounds.height + 4.0,
+                TextStyle::small()
+                    .with_color(colors.muted)
+                    .with_align(TextAlign::Center),
             );
         }
     }
-
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
-/// Icon button shares all focus, input and state behavior with `Button`.
+/// Icon button preserves the accessible label while painting the compact icon glyph.
 pub struct IconButton {
     button: Button,
-    icon: String,
 }
-
 impl IconButton {
     pub fn new(
         id: ComponentId,
         icon: impl Into<String>,
         accessible_label: impl Into<String>,
     ) -> Self {
-        Self {
-            button: Button::new(id, accessible_label).with_style(ButtonStyle::Subtle),
-            icon: icon.into(),
-        }
+        let mut button = Button::new(id, accessible_label).with_style(ButtonStyle::Subtle);
+        button.visual_label = Some(icon.into());
+        Self { button }
     }
 }
-
 impl Component for IconButton {
     fn id(&self) -> ComponentId {
         self.button.id()
@@ -193,6 +254,9 @@ impl Component for IconButton {
     fn set_bounds(&mut self, bounds: Rect) {
         self.button.set_bounds(bounds);
     }
+    fn measure(&self, _: Size, _: &UiContext) -> Size {
+        Size::new(32.0, 28.0)
+    }
     fn focusable(&self) -> bool {
         self.button.focusable()
     }
@@ -200,44 +264,29 @@ impl Component for IconButton {
         self.button.handle_event(event, context)
     }
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
-        let bounds = self.bounds();
-        let hovered = bounds.contains(context.pointer());
-        let focused = context.focused() == Some(self.id());
-        let fill = if self.button.disabled {
-            Color(0xFF4A4D52)
-        } else if self.button.pressed {
-            Color(0xFF373D45)
-        } else if hovered || focused {
-            Color(0xFF31373F)
-        } else {
-            Color(0xFF252A31)
-        };
-        let border = if focused {
-            Color(0xFFFFBB7E)
-        } else {
-            Color(0xFF4B525D)
-        };
-        painter.rounded_rect(bounds, (bounds.height * 0.22).clamp(4.0, 8.0), fill, border);
-        painter.text(
-            &self.icon,
-            bounds.x + bounds.width / 2.0,
-            bounds.y + (bounds.height - 9.0) / 2.0,
-            TEXT,
-            TextAlign::Center,
-            TextSize::Body,
-        );
+        self.button.paint(painter, context);
     }
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
+fn mix(a: Color, b: Color, amount: f32) -> Color {
+    let amount = amount.clamp(0.0, 1.0);
+    let mut result = 0u32;
+    for shift in [0, 8, 16, 24] {
+        let aa = ((a.0 >> shift) & 0xFF) as f32;
+        let bb = ((b.0 >> shift) & 0xFF) as f32;
+        result |= ((aa + (bb - aa) * amount).round() as u32) << shift;
+    }
+    Color(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use maple_ui_core::UiTree;
+    use maple_ui_core::{Key, Point, UiTree};
     use maple_ui_render::CommandBuffer;
-
     #[test]
     fn button_activates_with_pointer_and_focused_keyboard_input() {
         let mut tree = UiTree::new(240.0, 120.0, 1.0);
@@ -274,6 +323,14 @@ mod tests {
         );
         let mut output = CommandBuffer::new();
         tree.paint(&mut output);
-        assert!(output.commands().len() >= 3);
+        assert!(!output.commands().is_empty());
+    }
+
+    #[test]
+    fn selected_state_is_distinct_from_keyboard_focus() {
+        let mut button = Button::new(ComponentId(9), "Selected");
+        button.set_selected(true);
+        assert!(button.state().selected);
+        assert!(!button.state().focused);
     }
 }

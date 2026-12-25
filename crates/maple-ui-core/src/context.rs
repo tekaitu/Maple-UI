@@ -1,4 +1,4 @@
-use crate::{Point, Size};
+use crate::{Point, Size, Theme};
 
 #[derive(Clone, Debug)]
 pub struct UiContext {
@@ -6,6 +6,8 @@ pub struct UiContext {
     scale_factor: f32,
     pointer: Point,
     focused: Option<crate::ComponentId>,
+    time_seconds: f32,
+    theme: Theme,
 }
 
 impl UiContext {
@@ -15,6 +17,8 @@ impl UiContext {
             scale_factor: safe_scale(scale_factor),
             pointer: Point::default(),
             focused: None,
+            time_seconds: 0.0,
+            theme: Theme::default(),
         }
     }
 
@@ -30,6 +34,15 @@ impl UiContext {
     pub fn focused(&self) -> Option<crate::ComponentId> {
         self.focused
     }
+    pub fn time_seconds(&self) -> f32 {
+        self.time_seconds
+    }
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
 
     pub(crate) fn resize(&mut self, width: f32, height: f32, scale_factor: f32) {
         self.viewport = Size::new(width.max(0.0), height.max(0.0));
@@ -41,6 +54,11 @@ impl UiContext {
     }
     pub(crate) fn set_focus(&mut self, focused: Option<crate::ComponentId>) {
         self.focused = focused;
+    }
+    pub(crate) fn advance(&mut self, delta_seconds: f32) {
+        if delta_seconds.is_finite() {
+            self.time_seconds += delta_seconds.clamp(0.0, 0.1);
+        }
     }
 }
 
