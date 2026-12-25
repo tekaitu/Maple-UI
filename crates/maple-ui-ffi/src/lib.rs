@@ -68,6 +68,8 @@ const INFO_STATUS_ROW: ComponentId = ComponentId(51);
 const INFO_ROW: ComponentId = ComponentId(52);
 const STATUS_LABEL: ComponentId = ComponentId(53);
 const SUBTLE_BUTTON: ComponentId = ComponentId(54);
+const VARIANT_ROW_CONTINUED: ComponentId = ComponentId(55);
+const SEARCH_OPTIONS_ROW: ComponentId = ComponentId(56);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -180,6 +182,7 @@ impl Session {
         scale: f32,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
+        let compact_showcase = width < 520.0;
         let mut tree = UiTree::new(width, height, scale);
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
@@ -219,19 +222,52 @@ impl Session {
         )
         .unwrap();
 
-        Self::add_row(&mut tree, 7, 30.0);
+        Self::add_row(&mut tree, 7, if compact_showcase { 62.0 } else { 30.0 });
+        if compact_showcase {
+            tree.set_container_layout(
+                ComponentId(7),
+                ContainerLayout::column(4.0).align(Align::Stretch),
+            );
+        }
         tree.add(
             Some(ComponentId(7)),
             Box::new(SearchField::search(SEARCH, "Search components")),
         )
         .unwrap();
+        if compact_showcase {
+            tree.add(
+                Some(ComponentId(7)),
+                Box::new(Container::new(SEARCH_OPTIONS_ROW)),
+            )
+            .unwrap();
+            tree.set_container_layout(
+                SEARCH_OPTIONS_ROW,
+                ContainerLayout::row(7.0).align(Align::Center),
+            );
+            tree.set_layout_item(
+                SEARCH_OPTIONS_ROW,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(28.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
         tree.add(
-            Some(ComponentId(7)),
+            Some(if compact_showcase {
+                SEARCH_OPTIONS_ROW
+            } else {
+                ComponentId(7)
+            }),
             Box::new(Dropdown::new(DROPDOWN, ["Graphite", "Forest"])),
         )
         .unwrap();
         tree.add(
-            Some(ComponentId(7)),
+            Some(if compact_showcase {
+                SEARCH_OPTIONS_ROW
+            } else {
+                ComponentId(7)
+            }),
             Box::new(
                 SearchableDropdown::new(
                     SEARCHABLE_DROPDOWN,
@@ -256,6 +292,18 @@ impl Session {
                 ..LayoutItem::default()
             },
         );
+        if compact_showcase {
+            for id in [DROPDOWN, SEARCHABLE_DROPDOWN] {
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        height: Dimension::Fixed(28.0),
+                        ..LayoutItem::default()
+                    },
+                );
+            }
+        }
 
         Self::add_row(&mut tree, 10, 34.0);
         tree.add(
@@ -394,13 +442,15 @@ impl Session {
         }
 
         Self::add_row(&mut tree, 29, 34.0);
-        for (id, label, style) in [
+        let variants = [
             (TONAL_BUTTON, "Tonal", ButtonStyle::Tonal),
             (SUBTLE_BUTTON, "Subtle", ButtonStyle::Subtle),
             (OUTLINE_BUTTON, "Outline", ButtonStyle::Outline),
             (TEXT_BUTTON, "Text", ButtonStyle::Text),
             (DANGER_BUTTON, "Remove", ButtonStyle::Danger),
-        ] {
+        ];
+        let first_row_count = if compact_showcase { 3 } else { variants.len() };
+        for (id, label, style) in variants.iter().take(first_row_count).copied() {
             tree.add(
                 Some(VARIANT_ROW),
                 Box::new(Button::new(id, label).with_style(style)),
@@ -414,9 +464,31 @@ impl Session {
                 },
             );
         }
+        if compact_showcase {
+            Self::add_row(&mut tree, VARIANT_ROW_CONTINUED.0, 34.0);
+            for (id, label, style) in variants.iter().skip(first_row_count).copied() {
+                tree.add(
+                    Some(VARIANT_ROW_CONTINUED),
+                    Box::new(Button::new(id, label).with_style(style)),
+                )
+                .unwrap();
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        ..LayoutItem::default()
+                    },
+                );
+            }
+        }
         let mut disabled_button = Button::new(DISABLED_BUTTON, "Disabled");
         disabled_button.set_disabled(true);
-        tree.add(Some(VARIANT_ROW), Box::new(disabled_button))
+        let disabled_parent = if compact_showcase {
+            VARIANT_ROW_CONTINUED
+        } else {
+            VARIANT_ROW
+        };
+        tree.add(Some(disabled_parent), Box::new(disabled_button))
             .unwrap();
         tree.set_layout_item(
             DISABLED_BUTTON,
@@ -573,19 +645,36 @@ impl Session {
             },
         );
 
-        for id in [2, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51] {
+        let mut row_ids = vec![2_u64, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51];
+        if compact_showcase {
+            row_ids.push(VARIANT_ROW_CONTINUED.0);
+            row_ids.push(SEARCH_OPTIONS_ROW.0);
+        }
+        for id in row_ids {
             tree.set_container_layout(
                 ComponentId(id),
-                ContainerLayout::row(7.0).align(Align::Center),
+                if id == 7 && compact_showcase {
+                    ContainerLayout::column(4.0).align(Align::Stretch)
+                } else {
+                    ContainerLayout::row(7.0).align(Align::Center)
+                },
             );
             tree.set_layout_item(
                 ComponentId(id),
                 LayoutItem {
                     width: Dimension::Fill(1.0),
                     height: Dimension::Fixed(match id {
+                        7 => {
+                            if compact_showcase {
+                                62.0
+                            } else {
+                                30.0
+                            }
+                        }
                         10 => 34.0,
                         25 => 40.0,
-                        29 => 34.0,
+                        29 | 55 => 34.0,
+                        56 => 28.0,
                         45 => 42.0,
                         51 => 34.0,
                         36 => 42.0,
@@ -1058,6 +1147,9 @@ impl Session {
     fn focused(&self) -> bool {
         self.tree.context().focused() == Some(BUTTON)
     }
+    fn scroll_offset(&self) -> f32 {
+        self.tree.scroll_offset(ROOT).unwrap_or(0.0)
+    }
     fn activations(&self) -> u32 {
         self.tree
             .component::<Button>(BUTTON)
@@ -1376,6 +1468,20 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeScrollOffset(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jfloat {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| session.scroll_offset())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0.0)
+}
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeActivationCount(
     _env: JNIEnv<'_>,
@@ -1484,6 +1590,37 @@ mod tests {
         assert!(session.tree.scroll_offset(ROOT).unwrap() > 0.0);
         session.resize(480.0, 270.0, 4.0);
         assert!(session.render(0.0, 0.0).len() > 100);
+    }
+
+    #[test]
+    fn compact_showcase_gives_search_and_selectors_full_rows() {
+        let session = Session::new(320.0, 180.0, 4.0);
+        let search = session
+            .tree
+            .component::<SearchField>(SEARCH)
+            .unwrap()
+            .bounds();
+        let dropdown = session
+            .tree
+            .component::<Dropdown>(DROPDOWN)
+            .unwrap()
+            .bounds();
+        let palette = session
+            .tree
+            .component::<SearchableDropdown>(SEARCHABLE_DROPDOWN)
+            .unwrap()
+            .bounds();
+        assert!(
+            search.width >= 280.0,
+            "search field must remain readable: {search:?}"
+        );
+        assert!(dropdown.width >= 135.0, "dropdown is cramped: {dropdown:?}");
+        assert!(
+            palette.width >= 135.0,
+            "palette selector is cramped: {palette:?}"
+        );
+        assert!(dropdown.x + dropdown.width < palette.x);
+        assert!(palette.x + palette.width <= 298.0);
     }
 
     #[test]

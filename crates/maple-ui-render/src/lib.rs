@@ -1,7 +1,9 @@
 //! Backend-replaceable rendering commands and compact transport encoding.
 //! Host adapters consume this stream; no windowing or graphics API is linked here.
 
-use maple_ui_core::{Color, FontWeight, Painter, Rect, TextAlign, TextSize, TextStyle};
+use maple_ui_core::{
+    Color, FontWeight, GradientAxis, Painter, Rect, TextAlign, TextSize, TextStyle,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCommand {
@@ -16,6 +18,12 @@ pub enum DrawCommand {
         radius: f32,
         spread: f32,
         color: Color,
+    },
+    Gradient {
+        rect: Rect,
+        start: Color,
+        end: Color,
+        axis: GradientAxis,
     },
     Icon {
         id: u32,
@@ -86,6 +94,21 @@ impl CommandBuffer {
                     put_f32(&mut out, *radius);
                     put_f32(&mut out, *spread);
                     put_u32(&mut out, color.0);
+                }
+                DrawCommand::Gradient {
+                    rect,
+                    start,
+                    end,
+                    axis,
+                } => {
+                    out.push(8);
+                    put_rect(&mut out, *rect);
+                    put_u32(&mut out, start.0);
+                    put_u32(&mut out, end.0);
+                    out.push(match axis {
+                        GradientAxis::Horizontal => 0,
+                        GradientAxis::Vertical => 1,
+                    });
                 }
                 DrawCommand::Icon { id, rect, color } => {
                     out.push(6);
@@ -178,6 +201,20 @@ impl Painter for CommandBuffer {
                 radius: radius.max(0.0),
                 spread,
                 color,
+            });
+        }
+    }
+
+    fn gradient(&mut self, rect: Rect, start: Color, end: Color, axis: GradientAxis) {
+        let finite_geometry = [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f32::is_finite);
+        if finite_geometry && !rect.is_empty() {
+            self.commands.push(DrawCommand::Gradient {
+                rect,
+                start,
+                end,
+                axis,
             });
         }
     }
@@ -305,5 +342,21 @@ mod tests {
         );
         commands.shadow(Rect::new(2.0, 3.0, 40.0, 20.0), 6.0, 8.0, Color(0));
         assert!(commands.commands().is_empty());
+    }
+
+    #[test]
+    fn gradient_command_preserves_axis_and_alpha_stops() {
+        let mut commands = CommandBuffer::new();
+        commands.gradient(
+            Rect::new(4.0, 5.0, 40.0, 2.0),
+            Color(0x66E25303),
+            Color(0x00E25303),
+            GradientAxis::Horizontal,
+        );
+        let encoded = commands.encode();
+        assert_eq!(encoded[4], 8);
+        assert_eq!(&encoded[21..25], &0x66E25303_u32.to_le_bytes());
+        assert_eq!(&encoded[25..29], &0x00E25303_u32.to_le_bytes());
+        assert_eq!(encoded[29], 0);
     }
 }

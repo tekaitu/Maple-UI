@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, ComponentSize, Easing, FontWeight, Key, Painter, Point, Rect,
-    Size, TextAlign, TextStyle, Transition, UiContext, UiEvent,
+    Color, Component, ComponentId, ComponentSize, Easing, FontWeight, GradientAxis, Key, Painter,
+    Point, Rect, Size, TextAlign, TextStyle, Transition, UiContext, UiEvent,
 };
 
 fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: bool) -> Color {
@@ -64,6 +64,23 @@ fn mix_color(a: Color, b: Color, amount: f32) -> Color {
 fn fade_color(color: Color, opacity: f32) -> Color {
     let alpha = (((color.0 >> 24) & 0xFF) as f32 * opacity.clamp(0.0, 1.0)).round() as u32;
     Color((color.0 & 0x00FF_FFFF) | (alpha << 24))
+}
+
+fn ellipsize_text(text: &str, max_width: f32, style: TextStyle, context: &UiContext) -> String {
+    let ellipsis = "…";
+    if context.measure_text(text, style).advance <= max_width {
+        return text.to_owned();
+    }
+    let mut fitted = text.to_owned();
+    while !fitted.is_empty()
+        && context
+            .measure_text(&format!("{fitted}{ellipsis}"), style)
+            .advance
+            > max_width
+    {
+        fitted.pop();
+    }
+    format!("{fitted}{ellipsis}")
 }
 
 /// Transparent structural element. Its children are measured by the shared `UiTree` layout engine.
@@ -2726,6 +2743,8 @@ pub struct Dialog {
     open: bool,
     visible: bool,
     focused: bool,
+    focused_action: DialogAction,
+    action_focus: [Transition; 2],
     progress: Transition,
     confirm_label: String,
     cancel_label: String,
@@ -2742,6 +2761,8 @@ impl Dialog {
             open: false,
             visible: false,
             focused: false,
+            focused_action: DialogAction::Confirmed,
+            action_focus: [Transition::new(0.0), Transition::new(1.0)],
             progress: Transition::new(0.0),
             confirm_label: "Confirm".into(),
             cancel_label: "Cancel".into(),
@@ -2765,6 +2786,9 @@ impl Dialog {
         self.visible = true;
         self.open = true;
         self.focused = true;
+        self.focused_action = DialogAction::Confirmed;
+        self.action_focus = [Transition::new(0.0), Transition::new(0.0)];
+        self.action_focus[1].set_target(1.0, now, 0.12, Easing::EaseOutCubic);
         self.pressed_action = None;
         self.result = None;
         self.progress
@@ -2784,9 +2808,32 @@ impl Dialog {
     pub fn take_result(&mut self) -> Option<DialogAction> {
         self.result.take()
     }
-    fn panel_bounds(&self) -> Rect {
-        let width = self.bounds.width.clamp(0.0, 320.0);
-        let height = self.bounds.height.clamp(104.0, 132.0);
+    pub fn focused_action(&self) -> DialogAction {
+        self.focused_action
+    }
+    fn set_focused_action(&mut self, action: DialogAction, now: f32) {
+        if self.focused_action == action {
+            return;
+        }
+        let next = if action == DialogAction::Confirmed {
+            1
+        } else {
+            0
+        };
+        let previous = 1 - next;
+        self.action_focus[previous].set_target(0.0, now, 0.12, Easing::EaseOutCubic);
+        self.action_focus[next].set_target(1.0, now, 0.12, Easing::EaseOutCubic);
+        self.focused_action = action;
+    }
+    fn panel_bounds(&self, context: &UiContext) -> Rect {
+        let width = (self.bounds.width - 32.0).clamp(0.0, 320.0);
+        let stacked = width < 204.0;
+        let body_style = TextStyle::body().with_color(context.theme().colors.muted);
+        let body = context.layout_text(&self.message, (width - 28.0).max(0.0), body_style);
+        let desired_height = if stacked { 104.0 } else { 80.0 } + body.height;
+        let max_height = (self.bounds.height - 24.0).clamp(0.0, 280.0);
+        let min_height = 104.0_f32.min(max_height);
+        let height = desired_height.clamp(min_height, max_height);
         Rect::new(
             self.bounds.x + (self.bounds.width - width) / 2.0,
             self.bounds.y + (self.bounds.height - height) / 2.0,
@@ -2794,16 +2841,25 @@ impl Dialog {
             height,
         )
     }
-    fn action_bounds(&self, action: DialogAction) -> Rect {
-        let panel = self.panel_bounds();
+    fn action_bounds(&self, action: DialogAction, context: &UiContext) -> Rect {
+        let panel = self.panel_bounds(context);
         let is_confirm = action == DialogAction::Confirmed;
-        let button_width = ((panel.width - 40.0) / 2.0).clamp(48.0, 78.0);
+        let stacked = panel.width < 204.0;
+        if stacked {
+            return Rect::new(
+                panel.x + 14.0,
+                panel.y + panel.height - if is_confirm { 32.0 } else { 60.0 },
+                (panel.width - 28.0).max(0.0),
+                24.0,
+            );
+        }
+        let button_width = ((panel.width - 36.0) / 2.0).clamp(24.0, 78.0);
         let right = panel.x + panel.width - 14.0;
         Rect::new(
             if is_confirm {
                 right - button_width
             } else {
-                right - button_width * 2.0 - 12.0
+                right - button_width * 2.0 - 8.0
             },
             panel.y + panel.height - 36.0,
             button_width,
@@ -2843,24 +2899,49 @@ impl Component for Dialog {
                 self.finish(DialogAction::Cancelled, context);
                 true
             }
+            UiEvent::KeyDown { key: Key::Tab, .. } if self.open => {
+                let next = match self.focused_action {
+                    DialogAction::Cancelled => DialogAction::Confirmed,
+                    DialogAction::Confirmed => DialogAction::Cancelled,
+                };
+                self.set_focused_action(next, context.time_seconds());
+                true
+            }
             UiEvent::KeyDown {
-                key: Key::Enter, ..
+                key: Key::ArrowLeft,
+                ..
             } if self.open => {
-                self.finish(DialogAction::Confirmed, context);
+                self.set_focused_action(DialogAction::Cancelled, context.time_seconds());
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::ArrowRight,
+                ..
+            } if self.open => {
+                self.set_focused_action(DialogAction::Confirmed, context.time_seconds());
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Enter | Key::Space,
+                ..
+            } if self.open => {
+                self.finish(self.focused_action, context);
                 true
             }
             UiEvent::PointerDown { position, .. } if self.open => {
-                if !self.panel_bounds().contains(position) {
+                if !self.panel_bounds(context).contains(position) {
                     self.finish(DialogAction::Cancelled, context);
                 } else if self
-                    .action_bounds(DialogAction::Confirmed)
+                    .action_bounds(DialogAction::Confirmed, context)
                     .contains(position)
                 {
+                    self.set_focused_action(DialogAction::Confirmed, context.time_seconds());
                     self.pressed_action = Some(DialogAction::Confirmed);
                 } else if self
-                    .action_bounds(DialogAction::Cancelled)
+                    .action_bounds(DialogAction::Cancelled, context)
                     .contains(position)
                 {
+                    self.set_focused_action(DialogAction::Cancelled, context.time_seconds());
                     self.pressed_action = Some(DialogAction::Cancelled);
                 }
                 true
@@ -2868,7 +2949,7 @@ impl Component for Dialog {
             UiEvent::PointerUp { position, .. } if self.open => {
                 let action = self.pressed_action.take();
                 if let Some(action) =
-                    action.filter(|action| self.action_bounds(*action).contains(position))
+                    action.filter(|action| self.action_bounds(*action, context).contains(position))
                 {
                     self.finish(action, context);
                 }
@@ -2894,7 +2975,7 @@ impl Component for Dialog {
         }
         let overlay = Color(((153.0 * progress) as u32) << 24);
         painter.rounded_rect(self.bounds, 0.0, overlay, Color::TRANSPARENT);
-        let panel = self.panel_bounds();
+        let panel = self.panel_bounds(context);
         painter.shadow(
             panel,
             theme.corner_radius(2),
@@ -2917,23 +2998,82 @@ impl Component for Dialog {
                 border
             },
         );
+        let title_rect = Rect::new(
+            panel.x + 12.0,
+            panel.y + 7.0,
+            (panel.width - if panel.width >= 240.0 { 112.0 } else { 24.0 }).max(0.0),
+            20.0,
+        );
+        painter.push_clip(title_rect);
         painter.styled_text(
             &self.title,
-            panel.x + 14.0,
+            title_rect.x + 2.0,
             panel.y + 12.0,
             TextStyle::heading().with_color(theme.colors.text),
         );
-        painter.styled_text(
-            &self.message,
-            panel.x + 14.0,
-            panel.y + 38.0,
-            TextStyle::body().with_color(theme.colors.muted),
+        painter.pop_clip();
+        if panel.width >= 240.0 {
+            painter.styled_text(
+                "ESC  CANCEL",
+                panel.x + panel.width - 14.0,
+                panel.y + 12.0,
+                TextStyle::small()
+                    .with_color(theme.colors.primary)
+                    .with_align(TextAlign::Right)
+                    .with_weight(FontWeight::Bold),
+            );
+        }
+        painter.gradient(
+            Rect::new(
+                panel.x + 14.0,
+                panel.y + 30.0,
+                (panel.width - 28.0).max(0.0),
+                1.0,
+            ),
+            Color(0x55E25303),
+            Color(0x00E25303),
+            GradientAxis::Horizontal,
         );
+        let body_style = TextStyle::body().with_color(theme.colors.muted);
+        let message = context.layout_text(&self.message, (panel.width - 28.0).max(0.0), body_style);
+        let body_top = panel.y + 34.0;
+        let body_bottom = panel.y + panel.height - if panel.width < 204.0 { 68.0 } else { 44.0 };
+        painter.push_clip(Rect::new(
+            panel.x + 14.0,
+            body_top,
+            (panel.width - 28.0).max(0.0),
+            (body_bottom - body_top).max(0.0),
+        ));
+        let visible_lines = ((body_bottom - body_top) / message.line_height.max(1.0))
+            .floor()
+            .max(0.0) as usize;
+        for (line, value) in message.lines.iter().take(visible_lines).enumerate() {
+            let y = body_top + line as f32 * message.line_height;
+            if y + message.line_height > body_bottom {
+                break;
+            }
+            let last_visible = line + 1 == visible_lines;
+            let display = if last_visible && message.lines.len() > visible_lines {
+                ellipsize_text(value, panel.width - 28.0, body_style, context)
+            } else {
+                value.clone()
+            };
+            painter.styled_text(&display, panel.x + 14.0, y, body_style);
+        }
+        painter.pop_clip();
         for (action, label, style) in [
             (DialogAction::Cancelled, self.cancel_label.as_str(), false),
             (DialogAction::Confirmed, self.confirm_label.as_str(), true),
         ] {
-            let button = self.action_bounds(action);
+            let button = self.action_bounds(action, context);
+            let focus_index = if action == DialogAction::Confirmed {
+                1
+            } else {
+                0
+            };
+            let focus = self.action_focus[focus_index]
+                .value(context.time_seconds())
+                .clamp(0.0, 1.0);
             painter.rounded_rect(
                 button,
                 theme.corner_radius(0),
@@ -2943,9 +3083,9 @@ impl Component for Dialog {
                     theme.colors.raised
                 },
                 if self.pressed_action == Some(action) {
-                    theme.colors.border_focus
+                    theme.colors.primary_pressed
                 } else {
-                    theme.colors.border
+                    mix_color(theme.colors.border, theme.colors.border_focus, focus)
                 },
             );
             painter.styled_text(
@@ -2958,15 +3098,6 @@ impl Component for Dialog {
                     .with_weight(FontWeight::Medium),
             );
         }
-        painter.styled_text(
-            "ESC  CANCEL",
-            panel.x + panel.width - 14.0,
-            panel.y + 12.0,
-            TextStyle::small()
-                .with_color(theme.colors.primary)
-                .with_align(TextAlign::Right)
-                .with_weight(FontWeight::Bold),
-        );
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -3308,17 +3439,64 @@ mod tests {
         dialog.open();
         tree.add(None, Box::new(dialog)).unwrap();
         tree.dispatch(UiEvent::PointerDown {
-            position: Point::new(280.0, 160.0),
+            position: Point::new(280.0, 148.0),
             button: 0,
         });
         tree.dispatch(UiEvent::PointerUp {
-            position: Point::new(280.0, 160.0),
+            position: Point::new(280.0, 148.0),
             button: 0,
         });
         assert_eq!(
             tree.component::<Dialog>(ComponentId(34)).unwrap().result,
             Some(DialogAction::Confirmed)
         );
+    }
+
+    #[test]
+    fn dialog_tabs_between_actions_and_enter_activates_the_focused_action() {
+        let context = UiContext::new(400.0, 240.0, 1.0);
+        let mut dialog = Dialog::new(ComponentId(39), "Confirm", "Keep this change?");
+        dialog.set_bounds(Rect::new(0.0, 0.0, 400.0, 240.0));
+        dialog.open_at(0.0);
+        assert_eq!(dialog.focused_action(), DialogAction::Confirmed);
+
+        assert!(dialog.handle_event(
+            UiEvent::KeyDown {
+                key: Key::Tab,
+                shift: false,
+            },
+            &context,
+        ));
+        assert_eq!(dialog.focused_action(), DialogAction::Cancelled);
+        dialog.handle_event(
+            UiEvent::KeyDown {
+                key: Key::Enter,
+                shift: false,
+            },
+            &context,
+        );
+        assert_eq!(dialog.take_result(), Some(DialogAction::Cancelled));
+    }
+
+    #[test]
+    fn narrow_dialog_stacks_actions_and_wraps_message_within_the_viewport() {
+        let context = UiContext::new(180.0, 160.0, 1.0);
+        let mut dialog = Dialog::new(
+            ComponentId(40),
+            "Remove widget",
+            "This longer explanation wraps to several lines while keeping both actions visible.",
+        );
+        dialog.set_bounds(Rect::new(0.0, 0.0, 180.0, 160.0));
+        dialog.open_at(0.0);
+        let panel = dialog.panel_bounds(&context);
+        let cancel = dialog.action_bounds(DialogAction::Cancelled, &context);
+        let confirm = dialog.action_bounds(DialogAction::Confirmed, &context);
+        assert!(panel.width <= 148.0);
+        assert!(panel.height <= 136.0);
+        assert!(cancel.x >= panel.x && cancel.x + cancel.width <= panel.x + panel.width);
+        assert!(confirm.x >= panel.x && confirm.x + confirm.width <= panel.x + panel.width);
+        assert!(cancel.y < confirm.y);
+        assert!(confirm.y + confirm.height <= panel.y + panel.height);
     }
 
     #[test]
