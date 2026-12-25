@@ -14,8 +14,9 @@ use jni::{
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
-    ActionCard, Button, Checkbox, Container, ContextMenu, Dialog, Dropdown, IconButton, InfoRow,
-    Panel, ScrollList, SearchField, SelectionRow, Slider, StatusLabel, Switch, Tabs, Tooltip,
+    ActionCard, Button, ButtonStyle, Checkbox, Container, ContextMenu, Dialog, Dropdown,
+    HudWidgetRow, IconButton, InfoRow, Panel, ScrollList, SearchField, SearchableDropdown,
+    SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField, Tooltip,
 };
 use maple_ui_core::{
     Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
@@ -41,6 +42,32 @@ const DIALOG_BUTTON: ComponentId = ComponentId(23);
 const COMPACT_BUTTON: ComponentId = ComponentId(26);
 const STANDARD_BUTTON: ComponentId = ComponentId(27);
 const LARGE_BUTTON: ComponentId = ComponentId(28);
+const SEARCHABLE_DROPDOWN: ComponentId = ComponentId(30);
+const VARIANT_ROW: ComponentId = ComponentId(29);
+const TONAL_BUTTON: ComponentId = ComponentId(31);
+const OUTLINE_BUTTON: ComponentId = ComponentId(32);
+const TEXT_BUTTON: ComponentId = ComponentId(33);
+const DANGER_BUTTON: ComponentId = ComponentId(34);
+const DISABLED_BUTTON: ComponentId = ComponentId(35);
+const TEXT_SIZE_ROW: ComponentId = ComponentId(36);
+const COMPACT_FIELD: ComponentId = ComponentId(37);
+const STANDARD_FIELD: ComponentId = ComponentId(38);
+const LARGE_FIELD: ComponentId = ComponentId(39);
+const TOGGLE_SIZE_ROW: ComponentId = ComponentId(40);
+const COMPACT_CHECK: ComponentId = ComponentId(41);
+const STANDARD_SWITCH: ComponentId = ComponentId(42);
+const LARGE_CHECK: ComponentId = ComponentId(43);
+const HUD_WIDGET: ComponentId = ComponentId(44);
+const ICON_SIZE_ROW: ComponentId = ComponentId(45);
+const COMPACT_ICON: ComponentId = ComponentId(46);
+const STANDARD_ICON: ComponentId = ComponentId(47);
+const LARGE_ICON: ComponentId = ComponentId(48);
+const DISABLED_ICON: ComponentId = ComponentId(49);
+const ACTION_CARD: ComponentId = ComponentId(50);
+const INFO_STATUS_ROW: ComponentId = ComponentId(51);
+const INFO_ROW: ComponentId = ComponentId(52);
+const STATUS_LABEL: ComponentId = ComponentId(53);
+const SUBTLE_BUTTON: ComponentId = ComponentId(54);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -203,6 +230,24 @@ impl Session {
             Box::new(Dropdown::new(DROPDOWN, ["Graphite", "Forest"])),
         )
         .unwrap();
+        tree.add(
+            Some(ComponentId(7)),
+            Box::new(
+                SearchableDropdown::new(
+                    SEARCHABLE_DROPDOWN,
+                    [
+                        "Maple Graphite",
+                        "Forest",
+                        "Ocean",
+                        "Sunset",
+                        "Dusk",
+                        "Dawn",
+                    ],
+                )
+                .with_size(ComponentSize::Compact),
+            ),
+        )
+        .unwrap();
         tree.set_layout_item(
             SEARCH,
             LayoutItem {
@@ -334,7 +379,7 @@ impl Session {
                 Some(ComponentId(25)),
                 Box::new(
                     Button::new(id, label)
-                        .with_style(maple_ui_components::ButtonStyle::Subtle)
+                        .with_style(maple_ui_components::ButtonStyle::Tonal)
                         .with_size(size),
                 ),
             )
@@ -348,7 +393,187 @@ impl Session {
             );
         }
 
-        for id in [2, 7, 10, 13, 18, 22, 25] {
+        Self::add_row(&mut tree, 29, 34.0);
+        for (id, label, style) in [
+            (TONAL_BUTTON, "Tonal", ButtonStyle::Tonal),
+            (SUBTLE_BUTTON, "Subtle", ButtonStyle::Subtle),
+            (OUTLINE_BUTTON, "Outline", ButtonStyle::Outline),
+            (TEXT_BUTTON, "Text", ButtonStyle::Text),
+            (DANGER_BUTTON, "Remove", ButtonStyle::Danger),
+        ] {
+            tree.add(
+                Some(VARIANT_ROW),
+                Box::new(Button::new(id, label).with_style(style)),
+            )
+            .unwrap();
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+        let mut disabled_button = Button::new(DISABLED_BUTTON, "Disabled");
+        disabled_button.set_disabled(true);
+        tree.add(Some(VARIANT_ROW), Box::new(disabled_button))
+            .unwrap();
+        tree.set_layout_item(
+            DISABLED_BUTTON,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        Self::add_row(&mut tree, 36, 42.0);
+        for (id, placeholder, size) in [
+            (COMPACT_FIELD, "Compact", ComponentSize::Compact),
+            (STANDARD_FIELD, "Standard", ComponentSize::Standard),
+            (LARGE_FIELD, "Large", ComponentSize::Large),
+        ] {
+            tree.add(
+                Some(TEXT_SIZE_ROW),
+                Box::new(TextField::new(id, placeholder).with_size(size)),
+            )
+            .unwrap();
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        Self::add_row(&mut tree, 40, 44.0);
+        for (id, label, size) in [
+            (COMPACT_CHECK, "Compact", ComponentSize::Compact),
+            (STANDARD_SWITCH, "Standard", ComponentSize::Standard),
+            (LARGE_CHECK, "Large", ComponentSize::Large),
+        ] {
+            if id == STANDARD_SWITCH {
+                tree.add(
+                    Some(TOGGLE_SIZE_ROW),
+                    Box::new(Switch::new(id, label).with_size(size)),
+                )
+                .unwrap();
+            } else {
+                tree.add(
+                    Some(TOGGLE_SIZE_ROW),
+                    Box::new(Checkbox::new(id, label).with_size(size)),
+                )
+                .unwrap();
+            }
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        let mut hud_widget = HudWidgetRow::new(
+            HUD_WIDGET,
+            "FPS counter",
+            "HUD widget · selected, enabled and editable",
+        );
+        hud_widget.set_selected(true);
+        tree.add(Some(ROOT), Box::new(hud_widget)).unwrap();
+        tree.set_layout_item(
+            HUD_WIDGET,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(56.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        Self::add_row(&mut tree, 45, 42.0);
+        for (id, size) in [
+            (COMPACT_ICON, ComponentSize::Compact),
+            (STANDARD_ICON, ComponentSize::Standard),
+            (LARGE_ICON, ComponentSize::Large),
+        ] {
+            tree.add(
+                Some(ICON_SIZE_ROW),
+                Box::new(IconButton::new(id, "★", "Favorite").with_size(size)),
+            )
+            .unwrap();
+        }
+        let mut disabled_icon = IconButton::new(DISABLED_ICON, "×", "Unavailable");
+        disabled_icon.set_disabled(true);
+        tree.add(Some(ICON_SIZE_ROW), Box::new(disabled_icon))
+            .unwrap();
+        for id in [COMPACT_ICON, STANDARD_ICON, LARGE_ICON, DISABLED_ICON] {
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+        tree.set_container_layout(
+            ICON_SIZE_ROW,
+            ContainerLayout::row(7.0).align(Align::Center),
+        );
+        tree.set_layout_item(
+            ICON_SIZE_ROW,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(42.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        tree.add(
+            Some(ROOT),
+            Box::new(ActionCard::new(
+                ACTION_CARD,
+                4,
+                "Open wardrobe",
+                "Action card · keyboard and pointer",
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            ACTION_CARD,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(54.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        Self::add_row(&mut tree, 51, 34.0);
+        tree.add(
+            Some(INFO_STATUS_ROW),
+            Box::new(InfoRow::new(INFO_ROW, "Account", "Regular User")),
+        )
+        .unwrap();
+        tree.add(
+            Some(INFO_STATUS_ROW),
+            Box::new(StatusLabel::new(STATUS_LABEL, "READY")),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            INFO_ROW,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_layout_item(
+            STATUS_LABEL,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        for id in [2, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51] {
             tree.set_container_layout(
                 ComponentId(id),
                 ContainerLayout::row(7.0).align(Align::Center),
@@ -360,6 +585,11 @@ impl Session {
                     height: Dimension::Fixed(match id {
                         10 => 34.0,
                         25 => 40.0,
+                        29 => 34.0,
+                        45 => 42.0,
+                        51 => 34.0,
+                        36 => 42.0,
+                        40 => 44.0,
                         _ => 30.0,
                     }),
                     ..LayoutItem::default()
@@ -1174,7 +1404,19 @@ mod tests {
     fn showcase_contains_reusable_controls_and_resizes() {
         let mut session = Session::new(640.0, 360.0, 2.0);
         assert!(session.tree.component::<SearchField>(SEARCH).is_some());
+        assert!(session.tree.component::<Button>(SUBTLE_BUTTON).is_some());
         assert!(session.tree.component::<Dropdown>(DROPDOWN).is_some());
+        assert!(session
+            .tree
+            .component::<SearchableDropdown>(SEARCHABLE_DROPDOWN)
+            .is_some());
+        assert!(session.tree.component::<HudWidgetRow>(HUD_WIDGET).is_some());
+        assert!(session.tree.component::<ActionCard>(ACTION_CARD).is_some());
+        assert!(session.tree.component::<InfoRow>(INFO_ROW).is_some());
+        assert!(session
+            .tree
+            .component::<StatusLabel>(STATUS_LABEL)
+            .is_some());
         assert!(session.tree.component::<Switch>(SWITCH).is_some());
         assert!(session.tree.component::<Checkbox>(CHECKBOX).is_some());
         assert!(session.tree.component::<Slider>(SLIDER).is_some());

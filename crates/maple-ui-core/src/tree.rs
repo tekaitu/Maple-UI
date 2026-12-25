@@ -44,8 +44,10 @@ impl UiTree {
         &self.context
     }
     pub fn set_theme(&mut self, theme: crate::Theme) {
-        self.context.set_theme(theme);
-        self.layout_dirty = true;
+        if *self.context.theme() != theme {
+            self.context.set_theme(theme);
+            self.layout_dirty = true;
+        }
     }
     /// Installs the host text provider used during intrinsic component measurement.
     pub fn set_text_measurer(&mut self, text_measurer: Arc<dyn TextMeasurer>) {
@@ -924,6 +926,7 @@ mod tests {
                 .get(),
             1
         );
+        tree.set_theme(crate::Theme::maple_graphite());
         tree.layout();
         assert_eq!(
             tree.component::<Probe>(ComponentId(2))
@@ -933,7 +936,7 @@ mod tests {
             1
         );
 
-        tree.invalidate_layout();
+        tree.set_theme(crate::Theme::forest());
         tree.layout();
         assert_eq!(
             tree.component::<Probe>(ComponentId(2))
@@ -941,6 +944,15 @@ mod tests {
                 .measure_count
                 .get(),
             2
+        );
+        tree.invalidate_layout();
+        tree.layout();
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .measure_count
+                .get(),
+            3
         );
     }
 

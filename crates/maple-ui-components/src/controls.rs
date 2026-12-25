@@ -103,6 +103,8 @@ pub struct TextField {
     value: String,
     placeholder: String,
     cursor: usize,
+    anchor: usize,
+    max_chars: Option<usize>,
     focused: bool,
     hovered: bool,
     disabled: bool,
@@ -118,6 +120,8 @@ impl TextField {
             value: String::new(),
             placeholder: placeholder.into(),
             cursor: 0,
+            anchor: 0,
+            max_chars: None,
             focused: false,
             hovered: false,
             disabled: false,
@@ -138,9 +142,29 @@ impl TextField {
     pub fn value(&self) -> &str {
         &self.value
     }
+    pub fn cursor_byte_index(&self) -> usize {
+        self.cursor
+    }
     pub fn set_value(&mut self, value: impl Into<String>) {
-        self.value = value.into();
+        let value = value.into();
+        self.value = self.truncate_to_limit(&value);
         self.cursor = self.value.len();
+        self.anchor = self.cursor;
+    }
+    pub fn with_max_chars(mut self, max_chars: usize) -> Self {
+        self.max_chars = Some(max_chars);
+        let value = std::mem::take(&mut self.value);
+        self.set_value(value);
+        self
+    }
+    pub fn set_max_chars(&mut self, max_chars: Option<usize>) {
+        self.max_chars = max_chars;
+        let value = std::mem::take(&mut self.value);
+        self.set_value(value);
+    }
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        (self.cursor != self.anchor)
+            .then(|| self.cursor.min(self.anchor)..self.cursor.max(self.anchor))
     }
     pub fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
@@ -148,12 +172,31 @@ impl TextField {
     pub fn clear(&mut self) {
         self.value.clear();
         self.cursor = 0;
+        self.anchor = 0;
         self.scroll_x = 0.0;
+    }
+    fn truncate_to_limit(&self, value: &str) -> String {
+        self.max_chars.map_or_else(
+            || value.to_owned(),
+            |limit| value.chars().take(limit).collect(),
+        )
+    }
+    fn delete_selection(&mut self) -> bool {
+        let Some(range) = self.selection() else {
+            return false;
+        };
+        self.value.replace_range(range.clone(), "");
+        self.cursor = range.start;
+        self.anchor = range.start;
+        true
     }
     fn prefix(&self) -> &str {
         &self.value[..self.cursor.min(self.value.len())]
     }
     fn backspace(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
         if self.cursor == 0 {
             return;
         }
@@ -163,8 +206,12 @@ impl TextField {
             .map_or(0, |(index, _)| index);
         self.value.replace_range(previous..self.cursor, "");
         self.cursor = previous;
+        self.anchor = previous;
     }
     fn delete(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
         if self.cursor >= self.value.len() {
             return;
         }
@@ -174,6 +221,47 @@ impl TextField {
                 .next()
                 .map_or(0, char::len_utf8);
         self.value.replace_range(self.cursor..next, "");
+    }
+    fn cursor_at_x(&self, position_x: f32, context: &UiContext) -> usize {
+        if self.value.is_empty() {
+            return 0;
+        }
+        let local_x = (position_x - self.bounds.x - 8.0).max(0.0);
+        let mut boundaries: Vec<usize> =
+            self.value.char_indices().map(|(index, _)| index).collect();
+        boundaries.push(self.value.len());
+        let mut low = 0;
+        let mut high = boundaries.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let width = context
+                .measure_text(&self.value[..boundaries[middle]], TextStyle::body())
+                .advance;
+            if width < local_x {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if low == 0 {
+            return 0;
+        }
+        if low >= boundaries.len() {
+            return self.value.len();
+        }
+        let before = boundaries[low - 1];
+        let after = boundaries[low];
+        let before_width = context
+            .measure_text(&self.value[..before], TextStyle::body())
+            .advance;
+        let after_width = context
+            .measure_text(&self.value[..after], TextStyle::body())
+            .advance;
+        if local_x - before_width <= after_width - local_x {
+            before
+        } else {
+            after
+        }
     }
 }
 impl Component for TextField {
@@ -202,7 +290,8 @@ impl Component for TextField {
                 position,
                 button: 0,
             } if self.bounds.contains(position) && !self.disabled => {
-                self.cursor = self.value.len();
+                self.cursor = self.cursor_at_x(position.x, context);
+                self.anchor = self.cursor;
                 true
             }
             UiEvent::FocusChanged { focused } => {
@@ -211,8 +300,16 @@ impl Component for TextField {
             }
             UiEvent::TextInput { text } if self.focused && !self.disabled => {
                 if !text.chars().any(char::is_control) {
-                    self.value.insert_str(self.cursor, &text);
-                    self.cursor += text.len();
+                    self.delete_selection();
+                    let remaining = self.max_chars.map_or(usize::MAX, |limit| {
+                        limit.saturating_sub(self.value.chars().count())
+                    });
+                    if remaining > 0 {
+                        let insert: String = text.chars().take(remaining).collect();
+                        self.value.insert_str(self.cursor, &insert);
+                        self.cursor += insert.len();
+                        self.anchor = self.cursor;
+                    }
                 }
                 true
             }
@@ -231,32 +328,60 @@ impl Component for TextField {
             }
             UiEvent::KeyDown {
                 key: Key::ArrowLeft,
-                ..
-            } if self.focused => {
-                self.cursor = self.value[..self.cursor]
-                    .char_indices()
-                    .last()
-                    .map_or(0, |(index, _)| index);
+                shift,
+            } if self.focused && !self.disabled => {
+                if !shift && self.selection().is_some() {
+                    self.cursor = self.selection().unwrap().start;
+                    self.anchor = self.cursor;
+                } else {
+                    self.cursor = self.value[..self.cursor]
+                        .char_indices()
+                        .last()
+                        .map_or(0, |(index, _)| index);
+                    if !shift {
+                        self.anchor = self.cursor;
+                    }
+                }
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowRight,
-                ..
-            } if self.focused => {
-                if self.cursor < self.value.len() {
-                    self.cursor += self.value[self.cursor..]
-                        .chars()
-                        .next()
-                        .map_or(0, char::len_utf8);
+                shift,
+            } if self.focused && !self.disabled => {
+                if !shift && self.selection().is_some() {
+                    self.cursor = self.selection().unwrap().end;
+                    self.anchor = self.cursor;
+                } else {
+                    if self.cursor < self.value.len() {
+                        self.cursor += self.value[self.cursor..]
+                            .chars()
+                            .next()
+                            .map_or(0, char::len_utf8);
+                    }
+                    if !shift {
+                        self.anchor = self.cursor;
+                    }
                 }
                 true
             }
-            UiEvent::KeyDown { key: Key::Home, .. } if self.focused => {
+            UiEvent::KeyDown {
+                key: Key::Home,
+                shift,
+            } if self.focused && !self.disabled => {
                 self.cursor = 0;
+                if !shift {
+                    self.anchor = self.cursor;
+                }
                 true
             }
-            UiEvent::KeyDown { key: Key::End, .. } if self.focused => {
+            UiEvent::KeyDown {
+                key: Key::End,
+                shift,
+            } if self.focused && !self.disabled => {
                 self.cursor = self.value.len();
+                if !shift {
+                    self.anchor = self.cursor;
+                }
                 true
             }
             UiEvent::KeyDown {
@@ -318,6 +443,31 @@ impl Component for TextField {
             },
             TextAlign::Left,
         );
+        if let Some(selection) = self.selection() {
+            let before_width = context
+                .measure_text(&self.value[..selection.start], TextStyle::body())
+                .advance;
+            let selected_width = context
+                .measure_text(&self.value[selection.clone()], TextStyle::body())
+                .advance;
+            painter.rounded_rect(
+                Rect::new(
+                    left + before_width - scroll_x,
+                    self.bounds.y + 5.0,
+                    selected_width,
+                    (self.bounds.height - 10.0).max(4.0),
+                ),
+                2.0,
+                context.theme().colors.selected,
+                Color::TRANSPARENT,
+            );
+            painter.styled_text(
+                &self.value[selection],
+                left + before_width - scroll_x,
+                self.bounds.y + (self.bounds.height - 11.0) / 2.0,
+                TextStyle::body().with_color(context.theme().colors.text),
+            );
+        }
         if self.focused && (context.time_seconds() % 1.0) < 0.55 {
             let caret_x = left + prefix_width - scroll_x;
             painter.rounded_rect(
@@ -592,9 +742,12 @@ pub struct Slider {
     dragging: bool,
     disabled: bool,
     size: ComponentSize,
+    step: Option<f32>,
 }
 impl Slider {
     pub fn new(id: ComponentId, label: impl Into<String>, min: f32, max: f32, value: f32) -> Self {
+        let min = if min.is_finite() { min } else { 0.0 };
+        let max = if max.is_finite() { max } else { min };
         let (min, max) = if max >= min { (min, max) } else { (max, min) };
         Self {
             id,
@@ -602,17 +755,30 @@ impl Slider {
             label: label.into(),
             min,
             max,
-            value: value.clamp(min, max),
+            value: if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                min
+            },
             focused: false,
             dragging: false,
             disabled: false,
             size: ComponentSize::Standard,
+            step: None,
         }
     }
     pub fn value(&self) -> f32 {
         self.value
     }
     pub fn set_value(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        let value = if let Some(step) = self.step {
+            self.min + ((value - self.min) / step).round() * step
+        } else {
+            value
+        };
         self.value = value.clamp(self.min, self.max);
     }
     pub fn set_disabled(&mut self, disabled: bool) {
@@ -622,6 +788,14 @@ impl Slider {
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;
         self
+    }
+    pub fn with_step(mut self, step: f32) -> Self {
+        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self.set_value(self.value);
+        self
+    }
+    pub fn step(&self) -> Option<f32> {
+        self.step
     }
     fn set_from_x(&mut self, x: f32) {
         let track = self.bounds.width.max(1.0);
@@ -670,16 +844,34 @@ impl Component for Slider {
             }
             UiEvent::KeyDown {
                 key: Key::ArrowLeft,
-                ..
+                shift,
             } if context.focused() == Some(self.id) && !self.disabled => {
-                self.set_value(self.value - (self.max - self.min) / 20.0);
+                let step = self
+                    .step
+                    .unwrap_or((self.max - self.min) / if shift { 10.0 } else { 100.0 });
+                self.set_value(self.value - step);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowRight,
-                ..
+                shift,
             } if context.focused() == Some(self.id) && !self.disabled => {
-                self.set_value(self.value + (self.max - self.min) / 20.0);
+                let step = self
+                    .step
+                    .unwrap_or((self.max - self.min) / if shift { 10.0 } else { 100.0 });
+                self.set_value(self.value + step);
+                true
+            }
+            UiEvent::KeyDown { key: Key::Home, .. }
+                if context.focused() == Some(self.id) && !self.disabled =>
+            {
+                self.set_value(self.min);
+                true
+            }
+            UiEvent::KeyDown { key: Key::End, .. }
+                if context.focused() == Some(self.id) && !self.disabled =>
+            {
+                self.set_value(self.max);
                 true
             }
             _ => false,
@@ -692,14 +884,33 @@ impl Component for Slider {
         } else {
             (self.value - self.min) / (self.max - self.min)
         };
-        draw_label(
-            painter,
-            &format!("{}  {:.0}%", self.label, fraction * 100.0),
+        let mut percent_buffer = [0; 3];
+        let percent = percent_text(fraction, &mut percent_buffer);
+        painter.push_clip(Rect::new(
             self.bounds.x,
             self.bounds.y,
-            theme.colors.text,
-            TextAlign::Left,
+            self.bounds.width,
+            (self.bounds.height - 3.0).max(0.0),
+        ));
+        painter.styled_text(
+            &self.label,
+            self.bounds.x,
+            self.bounds.y,
+            TextStyle::body().with_color(if self.disabled {
+                theme.colors.muted
+            } else {
+                theme.colors.text
+            }),
         );
+        painter.styled_text(
+            percent,
+            self.bounds.x + self.bounds.width,
+            self.bounds.y,
+            TextStyle::body()
+                .with_color(theme.colors.muted)
+                .with_align(TextAlign::Right),
+        );
+        painter.pop_clip();
         let y = self.bounds.y + self.bounds.height - 7.0;
         let track = Rect::new(self.bounds.x, y, self.bounds.width, 4.0);
         painter.rounded_rect(
@@ -733,6 +944,22 @@ impl Component for Slider {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+fn percent_text(value: f32, buffer: &mut [u8; 3]) -> &str {
+    let percent = (value.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let length = if percent >= 100 {
+        buffer.copy_from_slice(b"100");
+        3
+    } else if percent >= 10 {
+        buffer[0] = b'0' + (percent / 10) as u8;
+        buffer[1] = b'0' + (percent % 10) as u8;
+        2
+    } else {
+        buffer[0] = b'0' + percent as u8;
+        1
+    };
+    std::str::from_utf8(&buffer[..length]).expect("percent digits are ASCII")
 }
 
 /// Accessible single-select list that expands within its own bounds.
@@ -968,6 +1195,643 @@ impl Component for Dropdown {
     }
 }
 
+/// Editable dropdown for long option sets. Filtering and selection are owned by the component.
+pub struct SearchableDropdown {
+    id: ComponentId,
+    bounds: Rect,
+    options: Vec<String>,
+    normalized: Vec<String>,
+    query: String,
+    normalized_query: String,
+    selected: usize,
+    active: usize,
+    scroll_start: usize,
+    open: bool,
+    focused: bool,
+    disabled: bool,
+    size: ComponentSize,
+    option_height: f32,
+    progress: Transition,
+}
+
+impl SearchableDropdown {
+    pub fn new(id: ComponentId, options: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let options: Vec<String> = options.into_iter().map(Into::into).collect();
+        let normalized = options.iter().map(|item| item.to_lowercase()).collect();
+        Self {
+            id,
+            bounds: Rect::default(),
+            options,
+            normalized,
+            query: String::new(),
+            normalized_query: String::new(),
+            selected: 0,
+            active: 0,
+            scroll_start: 0,
+            open: false,
+            focused: false,
+            disabled: false,
+            size: ComponentSize::Standard,
+            option_height: 22.0,
+            progress: Transition::new(0.0),
+        }
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
+    }
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        if disabled {
+            self.open = false;
+        }
+    }
+    pub fn set_selected(&mut self, index: usize) {
+        if !self.options.is_empty() {
+            self.selected = index.min(self.options.len() - 1);
+        }
+    }
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+    pub fn selected(&self) -> Option<&str> {
+        self.options.get(self.selected).map(String::as_str)
+    }
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+    pub fn filtered_count(&self) -> usize {
+        self.normalized
+            .iter()
+            .filter(|option| option.contains(&self.normalized_query))
+            .count()
+    }
+    fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.normalized_query = self.query.to_lowercase();
+        self.active = 0;
+        self.scroll_start = 0;
+    }
+    fn set_open(&mut self, open: bool, context: &UiContext) {
+        if self.open != open {
+            self.open = open;
+            self.progress.set_target(
+                if open { 1.0 } else { 0.0 },
+                context.time_seconds(),
+                0.16,
+                Easing::EaseOutCubic,
+            );
+            if open {
+                self.active = 0;
+                self.scroll_start = 0;
+            }
+        }
+    }
+    fn filtered_option_at(&self, row: usize) -> Option<usize> {
+        self.normalized
+            .iter()
+            .enumerate()
+            .filter(|(_, option)| option.contains(&self.normalized_query))
+            .nth(row)
+            .map(|(index, _)| index)
+    }
+    fn visible_rows(&self) -> usize {
+        self.filtered_count().clamp(1, 5)
+    }
+    fn keep_active_visible(&mut self) {
+        let count = self.filtered_count();
+        if count == 0 {
+            self.active = 0;
+            self.scroll_start = 0;
+            return;
+        }
+        self.active = self.active.min(count - 1);
+        let visible = self.visible_rows();
+        if self.active < self.scroll_start {
+            self.scroll_start = self.active;
+        } else if self.active >= self.scroll_start + visible {
+            self.scroll_start = self.active + 1 - visible;
+        }
+    }
+    fn move_active(&mut self, delta: isize) {
+        let count = self.filtered_count();
+        if count == 0 {
+            return;
+        }
+        self.active = if delta < 0 {
+            self.active.saturating_sub(delta.unsigned_abs())
+        } else {
+            (self.active + delta as usize).min(count - 1)
+        };
+        self.keep_active_visible();
+    }
+}
+
+impl Component for SearchableDropdown {
+    fn id(&self) -> ComponentId {
+        self.id
+    }
+    fn bounds(&self) -> Rect {
+        let popup_height = if self.open {
+            self.option_height * (1 + self.visible_rows()) as f32
+        } else {
+            0.0
+        };
+        Rect::new(
+            self.bounds.x,
+            self.bounds.y,
+            self.bounds.width,
+            self.bounds.height + popup_height,
+        )
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn measure(&self, _: Size, context: &UiContext) -> Size {
+        Size::new(168.0, context.theme().control_height_for(self.size))
+    }
+    fn focusable(&self) -> bool {
+        !self.disabled && !self.options.is_empty()
+    }
+    fn hit_test_overlay(&self, point: Point) -> bool {
+        self.open
+            && point.x >= self.bounds.x
+            && point.x < self.bounds.x + self.bounds.width
+            && point.y >= self.bounds.y + self.bounds.height
+            && point.y < self.bounds().y + self.bounds().height
+    }
+    fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
+        self.option_height = context.theme().option_height_for(self.size);
+        match event {
+            UiEvent::FocusChanged { focused } => {
+                self.focused = focused;
+                if !focused {
+                    self.set_open(false, context);
+                }
+                true
+            }
+            UiEvent::PointerDown {
+                position,
+                button: 0,
+            } if !self.disabled && self.bounds().contains(position) => {
+                if position.y < self.bounds.y + self.bounds.height {
+                    self.set_open(!self.open, context);
+                    return true;
+                }
+                let list_start = self.bounds.y + self.bounds.height + self.option_height;
+                if position.y >= list_start {
+                    let row = ((position.y - list_start) / self.option_height).floor() as usize;
+                    let filtered_row = self.scroll_start + row;
+                    if let Some(index) = self.filtered_option_at(filtered_row) {
+                        self.selected = index;
+                        self.set_open(false, context);
+                    }
+                }
+                true
+            }
+            UiEvent::Scroll {
+                position, delta_y, ..
+            } if self.open && self.bounds().contains(position) => {
+                let count = self.filtered_count();
+                let max_start = count.saturating_sub(self.visible_rows());
+                self.scroll_start = if delta_y < 0.0 {
+                    (self.scroll_start + 1).min(max_start)
+                } else {
+                    self.scroll_start.saturating_sub(1)
+                };
+                true
+            }
+            UiEvent::TextInput { text } if self.open && self.focused && !self.disabled => {
+                if !text.chars().any(char::is_control) {
+                    let mut query = self.query.clone();
+                    query.push_str(&text);
+                    self.set_query(query);
+                }
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Backspace,
+                ..
+            } if self.open && self.focused && !self.disabled => {
+                if !self.query.is_empty() {
+                    let previous = self
+                        .query
+                        .char_indices()
+                        .last()
+                        .map_or(0, |(index, _)| index);
+                    let mut query = self.query.clone();
+                    query.truncate(previous);
+                    self.set_query(query);
+                }
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Escape, ..
+            } if self.open => {
+                if self.query.is_empty() {
+                    self.set_open(false, context);
+                } else {
+                    self.set_query(String::new());
+                }
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::ArrowDown,
+                ..
+            } if self.open && self.focused => {
+                self.move_active(1);
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::ArrowUp, ..
+            } if self.open && self.focused => {
+                self.move_active(-1);
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Enter | Key::Space,
+                ..
+            } if self.focused && !self.disabled => {
+                if !self.open {
+                    self.set_open(true, context);
+                } else if let Some(index) = self.filtered_option_at(self.active) {
+                    self.selected = index;
+                    self.set_open(false, context);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
+        let theme = context.theme();
+        draw_surface(
+            painter,
+            context,
+            self.bounds,
+            self.focused,
+            self.bounds.contains(context.pointer()),
+            self.disabled,
+        );
+        draw_label(
+            painter,
+            self.selected().unwrap_or("Select option…"),
+            self.bounds.x + 8.0,
+            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
+            if self.disabled {
+                theme.colors.muted
+            } else {
+                theme.colors.text
+            },
+            TextAlign::Left,
+        );
+        draw_label(
+            painter,
+            if self.open { "▴" } else { "▾" },
+            self.bounds.x + self.bounds.width - 12.0,
+            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
+            theme.colors.muted,
+            TextAlign::Center,
+        );
+    }
+    fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
+        let progress = self.progress.value(context.time_seconds()).clamp(0.0, 1.0);
+        if progress <= 0.0 {
+            return;
+        }
+        let theme = context.theme();
+        let visible = self.visible_rows();
+        let popup = Rect::new(
+            self.bounds.x,
+            self.bounds.y + self.bounds.height,
+            self.bounds.width,
+            self.option_height * (1 + visible) as f32 * progress,
+        );
+        painter.rounded_rect(
+            popup,
+            theme.corner_radius(0),
+            theme.colors.surface,
+            theme.colors.border,
+        );
+        let search_row = Rect::new(
+            popup.x + 1.0,
+            popup.y + 1.0,
+            (popup.width - 2.0).max(0.0),
+            (self.option_height * progress - 1.0).max(0.0),
+        );
+        painter.rounded_rect(
+            search_row,
+            3.0,
+            theme.colors.raised,
+            if self.focused {
+                theme.colors.border_focus
+            } else {
+                Color::TRANSPARENT
+            },
+        );
+        draw_label(
+            painter,
+            if self.query.is_empty() {
+                "⌕  Filter options"
+            } else {
+                &self.query
+            },
+            search_row.x + 8.0,
+            search_row.y + (search_row.height - 11.0) / 2.0,
+            if self.query.is_empty() {
+                theme.colors.muted
+            } else {
+                theme.colors.text
+            },
+            TextAlign::Left,
+        );
+        painter.push_clip(popup);
+        for visible_row in 0..visible {
+            let filtered_row = self.scroll_start + visible_row;
+            let Some(option_index) = self.filtered_option_at(filtered_row) else {
+                if visible_row == 0 && self.filtered_count() == 0 {
+                    draw_label(
+                        painter,
+                        "No matching options",
+                        popup.x + 8.0,
+                        popup.y + self.option_height * (1.0 + visible_row as f32) + 4.0,
+                        theme.colors.muted,
+                        TextAlign::Left,
+                    );
+                }
+                continue;
+            };
+            let row = Rect::new(
+                popup.x + 1.0,
+                popup.y + self.option_height * (1.0 + visible_row as f32),
+                (popup.width - 2.0).max(0.0),
+                self.option_height,
+            );
+            if filtered_row == self.active {
+                painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
+            }
+            draw_label(
+                painter,
+                &self.options[option_index],
+                row.x + 8.0,
+                row.y + (row.height - 11.0) / 2.0,
+                if option_index == self.selected {
+                    theme.colors.primary
+                } else {
+                    theme.colors.text
+                },
+                TextAlign::Left,
+            );
+        }
+        painter.pop_clip();
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// HUD configuration row with an enable switch, selection state and settings action.
+pub struct HudWidgetRow {
+    id: ComponentId,
+    bounds: Rect,
+    title: String,
+    description: String,
+    enabled: bool,
+    selected: bool,
+    focused: bool,
+    hovered: bool,
+    pressed: bool,
+    disabled: bool,
+    size: ComponentSize,
+    settings_activations: u32,
+    enabled_progress: Transition,
+}
+
+impl HudWidgetRow {
+    pub fn new(id: ComponentId, title: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            id,
+            bounds: Rect::default(),
+            title: title.into(),
+            description: description.into(),
+            enabled: true,
+            selected: false,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            disabled: false,
+            size: ComponentSize::Standard,
+            settings_activations: 0,
+            enabled_progress: Transition::new(1.0),
+        }
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.enabled_progress = Transition::new(if enabled { 1.0 } else { 0.0 });
+    }
+    pub fn selected(&self) -> bool {
+        self.selected
+    }
+    pub fn set_selected(&mut self, selected: bool) {
+        self.selected = selected;
+    }
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        self.pressed = false;
+    }
+    pub fn settings_activations(&self) -> u32 {
+        self.settings_activations
+    }
+    fn toggle(&mut self, context: &UiContext) {
+        self.enabled = !self.enabled;
+        self.enabled_progress.set_target(
+            if self.enabled { 1.0 } else { 0.0 },
+            context.time_seconds(),
+            0.13,
+            Easing::EaseOutCubic,
+        );
+    }
+}
+
+impl Component for HudWidgetRow {
+    fn id(&self) -> ComponentId {
+        self.id
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn measure(&self, _: Size, context: &UiContext) -> Size {
+        Size::new(260.0, context.theme().row_height_for(self.size) + 28.0)
+    }
+    fn focusable(&self) -> bool {
+        !self.disabled
+    }
+    fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
+        match event {
+            UiEvent::FocusChanged { focused } => {
+                self.focused = focused;
+                true
+            }
+            UiEvent::PointerMoved { .. } => {
+                self.hovered = self.bounds.contains(context.pointer());
+                self.hovered
+            }
+            UiEvent::PointerDown {
+                position,
+                button: 0,
+            } if self.bounds.contains(position) && !self.disabled => {
+                self.pressed = true;
+                true
+            }
+            UiEvent::PointerUp {
+                position,
+                button: 0,
+            } if self.pressed => {
+                self.pressed = false;
+                if !self.bounds.contains(position) || self.disabled {
+                    return true;
+                }
+                let local_x = position.x - self.bounds.x;
+                if local_x >= self.bounds.width - 40.0 {
+                    self.settings_activations = self.settings_activations.saturating_add(1);
+                } else if local_x >= self.bounds.width - 92.0 {
+                    self.toggle(context);
+                } else {
+                    self.selected = true;
+                }
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Space, ..
+            } if context.focused() == Some(self.id) && !self.disabled => {
+                self.toggle(context);
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Enter, ..
+            } if context.focused() == Some(self.id) && !self.disabled => {
+                self.settings_activations = self.settings_activations.saturating_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
+        let theme = context.theme();
+        let background = if self.pressed {
+            theme.colors.background
+        } else if self.hovered {
+            theme.colors.surface
+        } else {
+            theme.colors.raised
+        };
+        painter.rounded_rect(
+            self.bounds,
+            theme.corner_radius(1),
+            if self.disabled {
+                theme.colors.disabled
+            } else {
+                background
+            },
+            if self.focused || self.selected {
+                theme.colors.border_focus
+            } else {
+                theme.colors.border
+            },
+        );
+        let text_color = if self.disabled {
+            theme.colors.muted
+        } else {
+            theme.colors.text
+        };
+        let title_y = self.bounds.y + 10.0;
+        let text_width = (self.bounds.width - 112.0).max(0.0);
+        painter.push_clip(Rect::new(
+            self.bounds.x + 10.0,
+            self.bounds.y + 4.0,
+            text_width,
+            (self.bounds.height - 8.0).max(0.0),
+        ));
+        painter.styled_text(
+            &self.title,
+            self.bounds.x + 10.0,
+            title_y,
+            TextStyle::body()
+                .with_color(text_color)
+                .with_weight(FontWeight::Bold),
+        );
+        painter.styled_text(
+            &self.description,
+            self.bounds.x + 10.0,
+            title_y + 17.0,
+            TextStyle::small().with_color(theme.colors.muted),
+        );
+        painter.pop_clip();
+        let progress = self
+            .enabled_progress
+            .value(context.time_seconds())
+            .clamp(0.0, 1.0);
+        let switch = Rect::new(
+            self.bounds.x + self.bounds.width - 84.0,
+            self.bounds.y + (self.bounds.height - 18.0) / 2.0,
+            32.0,
+            18.0,
+        );
+        painter.rounded_rect(
+            switch,
+            9.0,
+            mix_color(theme.colors.raised, theme.colors.primary, progress),
+            theme.colors.border,
+        );
+        painter.rounded_rect(
+            Rect::new(switch.x + 2.0 + 14.0 * progress, switch.y + 2.0, 14.0, 14.0),
+            7.0,
+            theme.colors.text,
+            Color::TRANSPARENT,
+        );
+        let edit = Rect::new(
+            self.bounds.x + self.bounds.width - 42.0,
+            self.bounds.y + (self.bounds.height - 28.0) / 2.0,
+            32.0,
+            28.0,
+        );
+        painter.rounded_rect(
+            edit,
+            theme.corner_radius(0),
+            if self.hovered && context.pointer().x >= edit.x {
+                theme.colors.surface
+            } else {
+                Color::TRANSPARENT
+            },
+            Color::TRANSPARENT,
+        );
+        draw_label(
+            painter,
+            "EDIT",
+            edit.x + edit.width / 2.0,
+            edit.y + (edit.height - 11.0) / 2.0,
+            theme.colors.muted,
+            TextAlign::Center,
+        );
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// Small tab bar; keyboard arrows and pointer input select the same tab state.
 pub struct Tabs {
     id: ComponentId,
@@ -977,6 +1841,8 @@ pub struct Tabs {
     focused: bool,
     disabled: bool,
     size: ComponentSize,
+    hovered: Option<usize>,
+    indicator: Transition,
 }
 impl Tabs {
     pub fn new(id: ComponentId, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -988,6 +1854,8 @@ impl Tabs {
             focused: false,
             disabled: false,
             size: ComponentSize::Standard,
+            hovered: None,
+            indicator: Transition::new(0.0),
         }
     }
     pub fn selected_index(&self) -> usize {
@@ -996,7 +1864,11 @@ impl Tabs {
     pub fn set_selected(&mut self, index: usize) {
         if !self.labels.is_empty() {
             self.selected = index.min(self.labels.len() - 1);
+            self.indicator = Transition::new(self.selected as f32);
         }
+    }
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
     }
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;
@@ -1025,28 +1897,62 @@ impl Component for Tabs {
                 self.focused = focused;
                 true
             }
+            UiEvent::PointerMoved { position } => {
+                self.hovered = self
+                    .bounds
+                    .contains(position)
+                    .then(|| {
+                        (((position.x - self.bounds.x) / self.bounds.width.max(1.0))
+                            * self.labels.len() as f32)
+                            .floor() as usize
+                    })
+                    .map(|index| index.min(self.labels.len().saturating_sub(1)));
+                self.hovered.is_some()
+            }
             UiEvent::PointerDown {
                 position,
                 button: 0,
             } if self.bounds.contains(position) && !self.labels.is_empty() && !self.disabled => {
-                self.selected = (((position.x - self.bounds.x) / self.bounds.width.max(1.0))
+                let index = (((position.x - self.bounds.x) / self.bounds.width.max(1.0))
                     * self.labels.len() as f32)
                     .floor() as usize;
-                self.selected = self.selected.min(self.labels.len() - 1);
+                self.select(index, context);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowLeft,
                 ..
-            } if context.focused() == Some(self.id) && !self.labels.is_empty() => {
-                self.selected = self.selected.saturating_sub(1);
+            } if context.focused() == Some(self.id)
+                && !self.labels.is_empty()
+                && !self.disabled =>
+            {
+                self.select(self.selected.saturating_sub(1), context);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowRight,
                 ..
-            } if context.focused() == Some(self.id) && !self.labels.is_empty() => {
-                self.selected = (self.selected + 1).min(self.labels.len() - 1);
+            } if context.focused() == Some(self.id)
+                && !self.labels.is_empty()
+                && !self.disabled =>
+            {
+                self.select((self.selected + 1).min(self.labels.len() - 1), context);
+                true
+            }
+            UiEvent::KeyDown { key: Key::Home, .. }
+                if context.focused() == Some(self.id)
+                    && !self.labels.is_empty()
+                    && !self.disabled =>
+            {
+                self.select(0, context);
+                true
+            }
+            UiEvent::KeyDown { key: Key::End, .. }
+                if context.focused() == Some(self.id)
+                    && !self.labels.is_empty()
+                    && !self.disabled =>
+            {
+                self.select(self.labels.len() - 1, context);
                 true
             }
             _ => false,
@@ -1068,37 +1974,74 @@ impl Component for Tabs {
             return;
         }
         let width = self.bounds.width / self.labels.len() as f32;
+        let selected = self
+            .indicator
+            .value(context.time_seconds())
+            .clamp(0.0, self.labels.len().saturating_sub(1) as f32);
+        let indicator = Rect::new(
+            self.bounds.x + width * selected,
+            self.bounds.y + 1.0,
+            (width - 2.0).max(0.0),
+            (self.bounds.height - 2.0).max(0.0),
+        );
+        painter.rounded_rect(
+            indicator,
+            theme.corner_radius(0),
+            theme.colors.selected,
+            Color::TRANSPARENT,
+        );
         for (index, label) in self.labels.iter().enumerate() {
-            let rect = Rect::new(
-                self.bounds.x + index as f32 * width,
-                self.bounds.y,
-                width,
-                self.bounds.height,
-            );
-            if index == self.selected {
+            if self.hovered == Some(index) && index != self.selected && !self.disabled {
                 painter.rounded_rect(
-                    rect,
+                    Rect::new(
+                        self.bounds.x + width * index as f32 + 1.0,
+                        self.bounds.y + 1.0,
+                        (width - 2.0).max(0.0),
+                        (self.bounds.height - 2.0).max(0.0),
+                    ),
                     theme.corner_radius(0),
-                    theme.colors.selected,
+                    theme.colors.raised,
                     Color::TRANSPARENT,
                 );
             }
-            draw_label(
-                painter,
+            painter.styled_text(
                 label,
-                rect.x + rect.width / 2.0,
-                rect.y + (rect.height - 11.0) / 2.0,
-                if index == self.selected {
-                    theme.colors.text
-                } else {
-                    theme.colors.muted
-                },
-                TextAlign::Center,
+                self.bounds.x + width * (index as f32 + 0.5),
+                self.bounds.y + (self.bounds.height - 11.0) / 2.0,
+                TextStyle::body()
+                    .with_color(if self.disabled {
+                        theme.colors.muted
+                    } else if index == self.selected {
+                        theme.colors.text
+                    } else {
+                        theme.colors.muted
+                    })
+                    .with_align(TextAlign::Center)
+                    .with_weight(if index == self.selected {
+                        FontWeight::Bold
+                    } else {
+                        FontWeight::Regular
+                    }),
             );
         }
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl Tabs {
+    fn select(&mut self, index: usize, context: &UiContext) {
+        if self.labels.is_empty() {
+            return;
+        }
+        self.selected = index.min(self.labels.len() - 1);
+        self.indicator.set_target(
+            self.selected as f32,
+            context.time_seconds(),
+            0.15,
+            Easing::EaseOutCubic,
+        );
     }
 }
 
@@ -1384,6 +2327,10 @@ pub struct ContextMenu {
     focused: bool,
     size: ComponentSize,
     option_height: f32,
+    scroll: usize,
+    hovered: Option<usize>,
+    progress: Transition,
+    activations: u32,
 }
 impl ContextMenu {
     pub fn new(id: ComponentId, options: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1396,6 +2343,10 @@ impl ContextMenu {
             focused: false,
             size: ComponentSize::Standard,
             option_height: 22.0,
+            scroll: 0,
+            hovered: None,
+            progress: Transition::new(0.0),
+            activations: 0,
         }
     }
     pub fn is_open(&self) -> bool {
@@ -1403,6 +2354,23 @@ impl ContextMenu {
     }
     pub fn selected_index(&self) -> usize {
         self.selected
+    }
+    pub fn activation_count(&self) -> u32 {
+        self.activations
+    }
+    fn visible_rows(&self) -> usize {
+        self.options.len().clamp(1, 6)
+    }
+    fn set_open(&mut self, open: bool, context: &UiContext) {
+        if self.open != open {
+            self.open = open;
+            self.progress.set_target(
+                if open { 1.0 } else { 0.0 },
+                context.time_seconds(),
+                0.12,
+                Easing::EaseOutCubic,
+            );
+        }
     }
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;
@@ -1420,7 +2388,7 @@ impl Component for ContextMenu {
             self.bounds.width,
             self.bounds.height
                 + if self.open {
-                    self.options.len() as f32 * self.option_height
+                    self.visible_rows() as f32 * self.option_height
                 } else {
                     0.0
                 },
@@ -1443,7 +2411,7 @@ impl Component for ContextMenu {
             && point.y
                 < self.bounds.y
                     + self.bounds.height
-                    + self.options.len() as f32 * self.option_height
+                    + self.visible_rows() as f32 * self.option_height
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         self.option_height = context.theme().option_height_for(self.size);
@@ -1451,39 +2419,86 @@ impl Component for ContextMenu {
             UiEvent::FocusChanged { focused } => {
                 self.focused = focused;
                 if !focused {
-                    self.open = false;
+                    self.set_open(false, context);
                 }
+                true
+            }
+            UiEvent::PointerMoved { position } if self.open => {
+                let start_y = self.bounds.y + self.bounds.height;
+                self.hovered = if position.x >= self.bounds.x
+                    && position.x < self.bounds.x + self.bounds.width
+                    && position.y >= start_y
+                    && position.y < start_y + self.visible_rows() as f32 * self.option_height
+                {
+                    let row = ((position.y - start_y) / self.option_height).floor() as usize;
+                    Some(self.scroll + row)
+                } else {
+                    None
+                };
                 true
             }
             UiEvent::PointerDown {
                 position,
                 button: 1,
             } if self.bounds.contains(position) => {
-                self.open = true;
+                self.set_open(true, context);
                 true
             }
             UiEvent::PointerDown {
                 position,
                 button: 0,
             } if self.open && self.bounds().contains(position) => {
-                let index = ((position.y - self.bounds.y - self.bounds.height) / self.option_height)
+                let row = ((position.y - self.bounds.y - self.bounds.height) / self.option_height)
                     .floor() as usize;
+                let index = self.scroll + row;
                 if position.y >= self.bounds.y + self.bounds.height && index < self.options.len() {
                     self.selected = index;
+                    self.activations = self.activations.saturating_add(1);
                 }
-                self.open = false;
+                self.set_open(false, context);
+                true
+            }
+            UiEvent::Scroll {
+                position, delta_y, ..
+            } if self.open && self.bounds().contains(position) => {
+                let max_scroll = self.options.len().saturating_sub(self.visible_rows());
+                self.scroll = if delta_y < 0.0 {
+                    (self.scroll + 1).min(max_scroll)
+                } else {
+                    self.scroll.saturating_sub(1)
+                };
                 true
             }
             UiEvent::KeyDown {
                 key: Key::Escape, ..
             } if self.open => {
-                self.open = false;
+                self.set_open(false, context);
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::ArrowDown,
+                ..
+            } if self.open && !self.options.is_empty() => {
+                self.selected = (self.selected + 1).min(self.options.len() - 1);
+                self.keep_selected_visible();
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::ArrowUp, ..
+            } if self.open && !self.options.is_empty() => {
+                self.selected = self.selected.saturating_sub(1);
+                self.keep_selected_visible();
                 true
             }
             UiEvent::KeyDown {
                 key: Key::Enter, ..
             } if context.focused() == Some(self.id) => {
-                self.open = !self.open;
+                if self.open {
+                    self.activations = self.activations.saturating_add(1);
+                    self.set_open(false, context);
+                } else {
+                    self.set_open(true, context);
+                }
                 true
             }
             _ => false,
@@ -1509,7 +2524,8 @@ impl Component for ContextMenu {
         );
     }
     fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
-        if !self.open {
+        let progress = self.progress.value(context.time_seconds()).clamp(0.0, 1.0);
+        if progress <= 0.0 {
             return;
         }
         let theme = context.theme();
@@ -1517,7 +2533,7 @@ impl Component for ContextMenu {
             self.bounds.x,
             self.bounds.y + self.bounds.height,
             self.bounds.width,
-            self.options.len() as f32 * self.option_height,
+            self.visible_rows() as f32 * self.option_height * progress,
         );
         painter.rounded_rect(
             popup,
@@ -1526,12 +2542,27 @@ impl Component for ContextMenu {
             theme.colors.border,
         );
         painter.push_clip(popup);
-        for (i, item) in self.options.iter().enumerate() {
+        for i in 0..self.visible_rows() {
+            let index = self.scroll + i;
+            let Some(item) = self.options.get(index) else {
+                continue;
+            };
+            let row = Rect::new(
+                popup.x + 1.0,
+                popup.y + i as f32 * self.option_height,
+                (popup.width - 2.0).max(0.0),
+                self.option_height,
+            );
+            if self.selected == index {
+                painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
+            } else if self.hovered == Some(index) {
+                painter.rounded_rect(row, 3.0, theme.colors.raised, Color::TRANSPARENT);
+            }
             draw_label(
                 painter,
                 item,
-                popup.x + 8.0,
-                popup.y + i as f32 * self.option_height + (self.option_height - 11.0) / 2.0,
+                row.x + 8.0,
+                row.y + (row.height - 11.0) / 2.0,
                 theme.colors.text,
                 TextAlign::Left,
             );
@@ -1543,11 +2574,24 @@ impl Component for ContextMenu {
     }
 }
 
+impl ContextMenu {
+    fn keep_selected_visible(&mut self) {
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + self.visible_rows() {
+            self.scroll = self.selected + 1 - self.visible_rows();
+        }
+    }
+}
+
 /// Tooltip anchored to its own bounds. It is paint-only and does not steal pointer hits.
 pub struct Tooltip {
     id: ComponentId,
     bounds: Rect,
     text: String,
+    hovered: bool,
+    show_after: f32,
+    progress: Transition,
 }
 impl Tooltip {
     pub fn new(id: ComponentId, text: impl Into<String>) -> Self {
@@ -1555,6 +2599,9 @@ impl Tooltip {
             id,
             bounds: Rect::default(),
             text: text.into(),
+            hovered: false,
+            show_after: 0.0,
+            progress: Transition::new(0.0),
         }
     }
 }
@@ -1574,34 +2621,66 @@ impl Component for Tooltip {
     fn hit_test_visible(&self) -> bool {
         false
     }
-    fn handle_event(&mut self, _: UiEvent, _: &UiContext) -> bool {
-        false
+    fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
+        match event {
+            UiEvent::PointerMoved { .. } => {
+                let hovered = self.bounds.contains(context.pointer());
+                if hovered && !self.hovered {
+                    self.show_after = context.time_seconds() + 0.32;
+                } else if !hovered && self.hovered {
+                    self.progress.set_target(
+                        0.0,
+                        context.time_seconds(),
+                        0.1,
+                        Easing::EaseOutCubic,
+                    );
+                }
+                self.hovered = hovered;
+                hovered
+            }
+            UiEvent::Frame { .. } if self.hovered && context.time_seconds() >= self.show_after => {
+                if self.progress.target() <= 0.0 {
+                    self.progress.set_target(
+                        1.0,
+                        context.time_seconds(),
+                        0.12,
+                        Easing::EaseOutCubic,
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
     }
     fn paint(&self, _: &mut dyn Painter, _: &UiContext) {}
     fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
-        if !self.bounds.contains(context.pointer()) {
+        let progress = self.progress.value(context.time_seconds()).clamp(0.0, 1.0);
+        if progress <= 0.01 {
             return;
         }
         let theme = context.theme();
         let width = context.measure_text(&self.text, TextStyle::small()).advance + 14.0;
-        let rect = Rect::new(
-            self.bounds.x + 4.0,
-            self.bounds.y - 24.0,
-            width.max(60.0),
-            20.0,
-        );
+        let width = width.max(60.0).min(context.viewport().width);
+        let x = (self.bounds.x + 4.0).min((context.viewport().width - width).max(0.0));
+        let y = if self.bounds.y >= 28.0 {
+            self.bounds.y - 24.0
+        } else {
+            (self.bounds.y + self.bounds.height + 4.0)
+                .clamp(0.0, (context.viewport().height - 20.0).max(0.0))
+        };
+        let rect = Rect::new(x, y, width, 20.0);
         painter.rounded_rect(
             rect,
             theme.corner_radius(0),
-            theme.colors.background,
-            theme.colors.border,
+            fade_alpha(theme.colors.background, progress),
+            fade_alpha(theme.colors.border, progress),
         );
         draw_label(
             painter,
             &self.text,
             rect.x + 7.0,
             rect.y + 5.0,
-            theme.colors.text,
+            fade_alpha(theme.colors.text, progress),
             TextAlign::Left,
         );
     }
@@ -1610,7 +2689,18 @@ impl Component for Tooltip {
     }
 }
 
-/// Modal overlay. Escape, or any click, closes the dialog; action-specific behavior belongs to the owner.
+fn fade_alpha(color: Color, amount: f32) -> Color {
+    let alpha = (((color.0 >> 24) & 0xFF) as f32 * amount.clamp(0.0, 1.0)).round() as u32;
+    Color((color.0 & 0x00FF_FFFF) | (alpha << 24))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DialogAction {
+    Confirmed,
+    Cancelled,
+}
+
+/// Modal confirmation surface with explicit actions, Escape handling and outside-click cancel.
 pub struct Dialog {
     id: ComponentId,
     bounds: Rect,
@@ -1620,6 +2710,10 @@ pub struct Dialog {
     visible: bool,
     focused: bool,
     progress: Transition,
+    confirm_label: String,
+    cancel_label: String,
+    pressed_action: Option<DialogAction>,
+    result: Option<DialogAction>,
 }
 impl Dialog {
     pub fn new(id: ComponentId, title: impl Into<String>, message: impl Into<String>) -> Self {
@@ -1632,7 +2726,20 @@ impl Dialog {
             visible: false,
             focused: false,
             progress: Transition::new(0.0),
+            confirm_label: "Confirm".into(),
+            cancel_label: "Cancel".into(),
+            pressed_action: None,
+            result: None,
         }
+    }
+    pub fn with_actions(
+        mut self,
+        confirm_label: impl Into<String>,
+        cancel_label: impl Into<String>,
+    ) -> Self {
+        self.confirm_label = confirm_label.into();
+        self.cancel_label = cancel_label.into();
+        self
     }
     pub fn open(&mut self) {
         self.open_at(0.0);
@@ -1641,6 +2748,8 @@ impl Dialog {
         self.visible = true;
         self.open = true;
         self.focused = true;
+        self.pressed_action = None;
+        self.result = None;
         self.progress
             .set_target(1.0, now, 0.18, Easing::EaseOutCubic);
     }
@@ -1654,6 +2763,39 @@ impl Dialog {
     }
     pub fn is_open(&self) -> bool {
         self.visible
+    }
+    pub fn take_result(&mut self) -> Option<DialogAction> {
+        self.result.take()
+    }
+    fn panel_bounds(&self) -> Rect {
+        let width = self.bounds.width.clamp(0.0, 320.0);
+        let height = self.bounds.height.clamp(104.0, 132.0);
+        Rect::new(
+            self.bounds.x + (self.bounds.width - width) / 2.0,
+            self.bounds.y + (self.bounds.height - height) / 2.0,
+            width,
+            height,
+        )
+    }
+    fn action_bounds(&self, action: DialogAction) -> Rect {
+        let panel = self.panel_bounds();
+        let is_confirm = action == DialogAction::Confirmed;
+        let button_width = ((panel.width - 40.0) / 2.0).clamp(48.0, 78.0);
+        let right = panel.x + panel.width - 14.0;
+        Rect::new(
+            if is_confirm {
+                right - button_width
+            } else {
+                right - button_width * 2.0 - 12.0
+            },
+            panel.y + panel.height - 36.0,
+            button_width,
+            24.0,
+        )
+    }
+    fn finish(&mut self, action: DialogAction, context: &UiContext) {
+        self.result = Some(action);
+        self.close_at(context.time_seconds());
     }
 }
 impl Component for Dialog {
@@ -1681,11 +2823,38 @@ impl Component for Dialog {
             UiEvent::KeyDown {
                 key: Key::Escape, ..
             } if self.open => {
-                self.close_at(context.time_seconds());
+                self.finish(DialogAction::Cancelled, context);
                 true
             }
-            UiEvent::PointerDown { .. } if self.open => {
-                self.close_at(context.time_seconds());
+            UiEvent::KeyDown {
+                key: Key::Enter, ..
+            } if self.open => {
+                self.finish(DialogAction::Confirmed, context);
+                true
+            }
+            UiEvent::PointerDown { position, .. } if self.open => {
+                if !self.panel_bounds().contains(position) {
+                    self.finish(DialogAction::Cancelled, context);
+                } else if self
+                    .action_bounds(DialogAction::Confirmed)
+                    .contains(position)
+                {
+                    self.pressed_action = Some(DialogAction::Confirmed);
+                } else if self
+                    .action_bounds(DialogAction::Cancelled)
+                    .contains(position)
+                {
+                    self.pressed_action = Some(DialogAction::Cancelled);
+                }
+                true
+            }
+            UiEvent::PointerUp { position, .. } if self.open => {
+                let action = self.pressed_action.take();
+                if let Some(action) =
+                    action.filter(|action| self.action_bounds(*action).contains(position))
+                {
+                    self.finish(action, context);
+                }
                 true
             }
             UiEvent::Frame { .. }
@@ -1708,14 +2877,7 @@ impl Component for Dialog {
         }
         let overlay = Color(((153.0 * progress) as u32) << 24);
         painter.rounded_rect(self.bounds, 0.0, overlay, Color::TRANSPARENT);
-        let width = self.bounds.width.clamp(0.0, 300.0);
-        let height: f32 = 104.0;
-        let panel = Rect::new(
-            self.bounds.x + (self.bounds.width - width) / 2.0,
-            self.bounds.y + (self.bounds.height - height) / 2.0,
-            width,
-            height,
-        );
+        let panel = self.panel_bounds();
         let surface =
             Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
         let border =
@@ -1744,8 +2906,37 @@ impl Component for Dialog {
             panel.y + 38.0,
             TextStyle::body().with_color(theme.colors.muted),
         );
+        for (action, label, style) in [
+            (DialogAction::Cancelled, self.cancel_label.as_str(), false),
+            (DialogAction::Confirmed, self.confirm_label.as_str(), true),
+        ] {
+            let button = self.action_bounds(action);
+            painter.rounded_rect(
+                button,
+                theme.corner_radius(0),
+                if style {
+                    theme.colors.primary
+                } else {
+                    theme.colors.raised
+                },
+                if self.pressed_action == Some(action) {
+                    theme.colors.border_focus
+                } else {
+                    theme.colors.border
+                },
+            );
+            painter.styled_text(
+                label,
+                button.x + button.width / 2.0,
+                button.y + 6.0,
+                TextStyle::small()
+                    .with_color(theme.colors.text)
+                    .with_align(TextAlign::Center)
+                    .with_weight(FontWeight::Medium),
+            );
+        }
         painter.styled_text(
-            "ESC  CLOSE",
+            "ESC  CANCEL",
             panel.x + panel.width - 14.0,
             panel.y + panel.height - 20.0,
             TextStyle::small()
@@ -1861,6 +3052,72 @@ mod tests {
             "café 世"
         );
     }
+
+    #[test]
+    fn text_field_shift_selection_replaces_text_and_respects_character_limit() {
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        let mut field = TextField::new(ComponentId(30), "Name").with_max_chars(5);
+        field.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+        tree.add(None, Box::new(field)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::TextInput {
+            text: "abcdef".into(),
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Home,
+            shift: false,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::ArrowRight,
+            shift: true,
+        });
+        assert_eq!(
+            tree.component::<TextField>(ComponentId(30))
+                .unwrap()
+                .selection(),
+            Some(0..1)
+        );
+        tree.dispatch(UiEvent::TextInput { text: "Z".into() });
+        assert_eq!(
+            tree.component::<TextField>(ComponentId(30))
+                .unwrap()
+                .value(),
+            "Zbcde"
+        );
+    }
+
+    #[test]
+    fn text_field_pointer_places_cursor_using_host_text_measurement() {
+        struct TenUnitsPerCharacter;
+        impl maple_ui_core::TextMeasurer for TenUnitsPerCharacter {
+            fn measure(&self, text: &str, style: TextStyle) -> maple_ui_core::FontMetrics {
+                maple_ui_core::FontMetrics {
+                    advance: text.chars().count() as f32 * 10.0,
+                    line_height: style.line_height,
+                }
+            }
+        }
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        tree.set_text_measurer(std::sync::Arc::new(TenUnitsPerCharacter));
+        let mut field = TextField::new(ComponentId(35), "Search");
+        field.set_value("abcd");
+        field.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+        tree.add(None, Box::new(field)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(35.0, 20.0),
+            button: 0,
+        });
+        assert_eq!(
+            tree.component::<TextField>(ComponentId(35))
+                .unwrap()
+                .cursor_byte_index(),
+            2
+        );
+    }
+
     #[test]
     fn dropdown_opens_selects_and_closes_with_escape() {
         let mut tree = UiTree::new(180.0, 150.0, 1.0);
@@ -1885,5 +3142,210 @@ mod tests {
                 .selected_index(),
             1
         );
+    }
+
+    #[test]
+    fn context_menu_scrolls_selects_and_dismisses_with_escape() {
+        let mut tree = UiTree::new(240.0, 220.0, 1.0);
+        let mut menu = ContextMenu::new(
+            ComponentId(38),
+            ["Open", "Copy", "Invite", "Pin", "Mute", "Block", "Remove"],
+        );
+        menu.set_bounds(Rect::new(10.0, 10.0, 138.0, 28.0));
+        tree.add(None, Box::new(menu)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 1,
+        });
+        assert!(tree
+            .component::<ContextMenu>(ComponentId(38))
+            .unwrap()
+            .is_open());
+        tree.dispatch(UiEvent::Scroll {
+            position: Point::new(20.0, 60.0),
+            delta_y: -1.0,
+            delta_x: 0.0,
+        });
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 48.0),
+            button: 0,
+        });
+        let selected = tree.component::<ContextMenu>(ComponentId(38)).unwrap();
+        assert_eq!(selected.selected_index(), 1);
+        assert_eq!(selected.activation_count(), 1);
+        assert!(!selected.is_open());
+
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 1,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Escape,
+            shift: false,
+        });
+        assert!(!tree
+            .component::<ContextMenu>(ComponentId(38))
+            .unwrap()
+            .is_open());
+    }
+
+    #[test]
+    fn searchable_dropdown_filters_and_selects_by_keyboard() {
+        let mut tree = UiTree::new(220.0, 180.0, 1.0);
+        let mut dropdown = SearchableDropdown::new(
+            ComponentId(31),
+            ["Maple Graphite", "Forest", "Ocean", "Frost"],
+        );
+        dropdown.set_bounds(Rect::new(10.0, 10.0, 150.0, 28.0));
+        tree.add(None, Box::new(dropdown)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::TextInput { text: "f".into() });
+        let filtered = tree
+            .component::<SearchableDropdown>(ComponentId(31))
+            .unwrap();
+        assert_eq!(filtered.filtered_count(), 2);
+        assert_eq!(filtered.query(), "f");
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::ArrowDown,
+            shift: false,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Enter,
+            shift: false,
+        });
+        let selected = tree
+            .component::<SearchableDropdown>(ComponentId(31))
+            .unwrap();
+        assert_eq!(selected.selected(), Some("Frost"));
+        assert!(!selected.is_open());
+    }
+
+    #[test]
+    fn hud_widget_row_supports_pointer_and_keyboard_actions() {
+        let mut tree = UiTree::new(360.0, 100.0, 1.0);
+        let mut row = HudWidgetRow::new(ComponentId(32), "FPS", "Performance overlay");
+        row.set_bounds(Rect::new(10.0, 10.0, 300.0, 60.0));
+        tree.add(None, Box::new(row)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(240.0, 40.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::PointerUp {
+            position: Point::new(240.0, 40.0),
+            button: 0,
+        });
+        assert!(!tree
+            .component::<HudWidgetRow>(ComponentId(32))
+            .unwrap()
+            .enabled());
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Space,
+            shift: false,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Enter,
+            shift: false,
+        });
+        let row = tree.component::<HudWidgetRow>(ComponentId(32)).unwrap();
+        assert!(row.enabled());
+        assert_eq!(row.settings_activations(), 1);
+    }
+
+    #[test]
+    fn stepped_slider_clamps_values_and_uses_home_end() {
+        let mut tree = UiTree::new(240.0, 80.0, 1.0);
+        let slider = Slider::new(ComponentId(33), "Scale", 0.0, 10.0, 3.4).with_step(2.0);
+        let mut slider = slider;
+        slider.set_bounds(Rect::new(10.0, 10.0, 180.0, 34.0));
+        assert_eq!(slider.value(), 4.0);
+        tree.add(None, Box::new(slider)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(40.0, 20.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::End,
+            shift: false,
+        });
+        assert_eq!(
+            tree.component::<Slider>(ComponentId(33)).unwrap().value(),
+            10.0
+        );
+    }
+
+    #[test]
+    fn dialog_exposes_confirm_and_cancel_results() {
+        let mut tree = UiTree::new(400.0, 240.0, 1.0);
+        let mut dialog = Dialog::new(ComponentId(34), "Remove", "Remove this HUD widget?")
+            .with_actions("Remove", "Keep");
+        dialog.set_bounds(Rect::new(0.0, 0.0, 400.0, 240.0));
+        dialog.open();
+        tree.add(None, Box::new(dialog)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(280.0, 160.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::PointerUp {
+            position: Point::new(280.0, 160.0),
+            button: 0,
+        });
+        assert_eq!(
+            tree.component::<Dialog>(ComponentId(34)).unwrap().result,
+            Some(DialogAction::Confirmed)
+        );
+    }
+
+    #[test]
+    fn tabs_navigate_with_pointer_and_home_end_keys() {
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        let mut tabs = Tabs::new(ComponentId(36), ["Mods", "HUD", "Settings"]);
+        tabs.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+        tree.add(None, Box::new(tabs)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(110.0, 20.0),
+            button: 0,
+        });
+        assert_eq!(
+            tree.component::<Tabs>(ComponentId(36))
+                .unwrap()
+                .selected_index(),
+            1
+        );
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::End,
+            shift: false,
+        });
+        assert_eq!(
+            tree.component::<Tabs>(ComponentId(36))
+                .unwrap()
+                .selected_index(),
+            2
+        );
+    }
+
+    #[test]
+    fn tooltip_uses_a_short_hover_delay_and_fades_in() {
+        use maple_ui_render::CommandBuffer;
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        let mut tooltip = Tooltip::new(ComponentId(37), "Helpful detail");
+        tooltip.set_bounds(Rect::new(10.0, 10.0, 40.0, 28.0));
+        tree.add(None, Box::new(tooltip)).unwrap();
+        tree.dispatch(UiEvent::PointerMoved {
+            position: Point::new(20.0, 20.0),
+        });
+        for _ in 0..3 {
+            tree.dispatch(UiEvent::Frame { delta_seconds: 0.1 });
+        }
+        let mut commands = CommandBuffer::new();
+        tree.paint(&mut commands);
+        assert!(commands.commands().is_empty());
+        for _ in 0..3 {
+            tree.dispatch(UiEvent::Frame { delta_seconds: 0.1 });
+        }
+        tree.paint(&mut commands);
+        assert!(commands.commands().len() >= 2);
     }
 }
