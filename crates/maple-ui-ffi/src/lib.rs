@@ -18,8 +18,8 @@ use maple_ui_components::{
     Panel, ScrollList, SearchField, SelectionRow, Slider, StatusLabel, Switch, Tabs, Tooltip,
 };
 use maple_ui_core::{
-    Align, Component, ComponentId, ContainerLayout, Dimension, FontMetrics, Key, LayoutItem,
-    Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
+    Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
+    LayoutItem, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -38,6 +38,9 @@ const CONTEXT_MENU: ComponentId = ComponentId(19);
 const TOOLTIP_TRIGGER: ComponentId = ComponentId(20);
 const TOOLTIP: ComponentId = ComponentId(21);
 const DIALOG_BUTTON: ComponentId = ComponentId(23);
+const COMPACT_BUTTON: ComponentId = ComponentId(26);
+const STANDARD_BUTTON: ComponentId = ComponentId(27);
+const LARGE_BUTTON: ComponentId = ComponentId(28);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -321,7 +324,31 @@ impl Session {
             },
         );
 
-        for id in [2, 7, 10, 13, 18, 22] {
+        Self::add_row(&mut tree, 25, 40.0);
+        for (id, label, size) in [
+            (COMPACT_BUTTON, "Compact", ComponentSize::Compact),
+            (STANDARD_BUTTON, "Standard", ComponentSize::Standard),
+            (LARGE_BUTTON, "Large", ComponentSize::Large),
+        ] {
+            tree.add(
+                Some(ComponentId(25)),
+                Box::new(
+                    Button::new(id, label)
+                        .with_style(maple_ui_components::ButtonStyle::Subtle)
+                        .with_size(size),
+                ),
+            )
+            .unwrap();
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        for id in [2, 7, 10, 13, 18, 22, 25] {
             tree.set_container_layout(
                 ComponentId(id),
                 ContainerLayout::row(7.0).align(Align::Center),
@@ -330,7 +357,11 @@ impl Session {
                 ComponentId(id),
                 LayoutItem {
                     width: Dimension::Fill(1.0),
-                    height: Dimension::Fixed(if id == 10 { 34.0 } else { 30.0 }),
+                    height: Dimension::Fixed(match id {
+                        10 => 34.0,
+                        25 => 40.0,
+                        _ => 30.0,
+                    }),
                     ..LayoutItem::default()
                 },
             );
@@ -1155,6 +1186,30 @@ mod tests {
             .component::<ContextMenu>(CONTEXT_MENU)
             .is_some());
         assert!(session.tree.component::<Tooltip>(TOOLTIP).is_some());
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(COMPACT_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Compact
+        );
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(STANDARD_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Standard
+        );
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(LARGE_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Large
+        );
         assert!(session.render(0.0, 0.0).len() > 100);
         let dropdown = session
             .tree

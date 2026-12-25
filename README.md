@@ -2,7 +2,7 @@
 
 Maple-UI is a reusable, host-neutral Rust UI framework with a backend-neutral component tree and painter contract. The verified Maple Client adapter runs it inside Minecraft 1.21.11: Rust owns layout, component state, focus, neutral input routing, themes, and animations; the Java adapter maps commands to Minecraft's `GuiGraphics` and supplies actual `Font` metrics through a callback. Supporting another Minecraft version requires an adapter/runtime verification, not changes to shared widgets.
 
-This is an incremental framework foundation, not a replacement for Maple Client's production `MapleComponentKit`. The Minecraft showcase remains test-only until the APIs have more production consumers.
+This is an incremental framework foundation. Maple Client has migrated its dashboard as the first production consumer; the showcase remains test-only, and `MapleComponentKit` stays available for other screens during migration.
 
 ## Workspace
 
@@ -21,7 +21,7 @@ maple-ui-components ──► maple-ui-core ◄── maple-ui-render
           └──────────── maple-ui-ffi ────────────┘
 ```
 
-`maple-ui-core` has no Minecraft, Fabric, JNI, windowing, or graphics dependency. `maple-ui-components` and `maple-ui-render` both depend on the core contract and do not depend on each other. The optional FFI crate composes the tree, components, and command buffer. Details and the Java/Rust boundary are in [Architecture](docs/ARCHITECTURE.md).
+`maple-ui-core` has no Minecraft, Fabric, JNI, windowing, or graphics dependency. `maple-ui-components` and `maple-ui-render` both depend on the core contract and do not depend on each other. The optional FFI crate composes the tree, components, and command buffer. Details and the Java/Rust boundary are in [Architecture](docs/ARCHITECTURE.md). Public client/component references and reuse boundaries are in [Reference Notes](docs/REFERENCE_NOTES.md).
 
 ## Build, lint and test
 
@@ -39,8 +39,9 @@ The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts.
 
 ## Framework surface
 
-- `UiTree` owns component lifecycle, measurement/layout, nested hit testing, focus traversal, event bubbling, scroll clipping, and overlay paint order.
-- `ContainerLayout` supports horizontal/vertical stacks, padding, gap, alignment, justification, clipping, and scroll. `LayoutItem` supports content, fixed, weighted fill, percent, min/max constraints, and per-child alignment.
+- `UiTree` owns component lifecycle, measurement/layout, nested hit testing, paint-order focus traversal, per-button pointer capture, event bubbling, scroll clipping, and overlay paint order.
+- `ContainerLayout` supports horizontal/vertical stacks, padding, gap, alignment, justification, clipping, and scroll. `LayoutItem` supports content, fixed, weighted fill, percent, min/max constraints, and per-child alignment. Fill space is redistributed when children reach maximum constraints.
+- `ComponentSize::{Compact, Standard, Large}` and shared theme metrics provide reusable control heights, button dimensions, icon-button extents, list rows, and menu rows. Buttons, fields, toggles, sliders, dropdowns, tabs, lists, and selection rows consume these tokens.
 - `UiContext` supplies the logical viewport, GUI scale factor, pointer/focus state, theme, and monotonic frame time.
 - `Painter` is the backend contract. Its primitives are rounded rectangles, host-atlas glyphs, text, clipping, and pop; it is not coupled to a graphics API.
 - Components include panels, buttons and icon buttons, action cards, information rows, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
@@ -73,13 +74,13 @@ The current captures under [screenshots](docs/screenshots/) come from the real M
 | 854×480 | 3 | [Compact viewport](docs/screenshots/components-854x480-gui3.png) |
 | 1280×720 | 1 | [Scale 1](docs/screenshots/components-1280x720-gui1.png) |
 | 1280×720 | 2 | [Default showcase](docs/screenshots/components-1280x720-gui2.png) |
-| 1920×1080 | 4 | [Scale 4](docs/screenshots/components-1920x1080-gui4.png) · [Scrolled](docs/screenshots/components-scrolled-gui4-1920x1080.png) |
+| 1920×1080 | 4 | [Scale 4](docs/screenshots/components-1920x1080-gui4.png) · [Scrolled](docs/screenshots/components-scrolled-gui4-1920x1080.png) · [Compact/standard/large controls](docs/screenshots/component-sizes-1920x1080-gui4.png) |
 | 1280×720 | 2 | [Focus](docs/screenshots/components-keyboard-focus-gui2.png) · [Text entry](docs/screenshots/components-text-entry-gui2.png) · [Dropdown open](docs/screenshots/components-dropdown-gui2.png) · [Forest selected](docs/screenshots/components-dropdown-selected-gui2.png) |
 | 1280×720 | 2 | [Context menu](docs/screenshots/components-context-menu-gui2.png) · [Tooltip](docs/screenshots/components-tooltip-gui2.png) · [Dialog](docs/screenshots/components-dialog-gui2.png) · [Scrolled list](docs/screenshots/components-scrolled-list-gui2.png) |
 
 ## Runtime measurement
 
-The final Phase 3 Windows Minecraft GameTest sampled 530 Rust showcase frames at 1280×720, GUI scale 2. It recorded 0.456 ms average screen draw time, 0.639 ms p95, 0.746 ms p99, 1.210 ms max, and 229 Maple draw operations per frame. Existing Maple menu variants measured 3.393 ms (`menu`), 2.966 ms (`menu-fps`), and 1.068 ms (`menu-profiles`) average in this run. These are one host's CPU-side screen measurements, not a GPU benchmark or a cross-hardware performance claim.
+The recorded Phase 3 Windows Minecraft GameTest baseline sampled 530 Rust showcase frames at 1280×720, GUI scale 2. It recorded 0.456 ms average screen draw time, 0.639 ms p95, 0.746 ms p99, 1.210 ms max, and 229 Maple draw operations per frame. Existing Maple menu variants measured 3.393 ms (`menu`), 2.966 ms (`menu-fps`), and 1.068 ms (`menu-profiles`) average in that run. These are historical one-host CPU-side screen measurements, not a benchmark of the current component-size/input changes, a GPU benchmark, or a cross-hardware performance claim.
 
 ## Compatibility and current boundaries
 

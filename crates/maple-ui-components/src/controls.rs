@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, Easing, FontWeight, Key, Painter, Point, Rect, Size, TextAlign,
-    TextStyle, Transition, UiContext, UiEvent,
+    Color, Component, ComponentId, ComponentSize, Easing, FontWeight, Key, Painter, Point, Rect,
+    Size, TextAlign, TextStyle, Transition, UiContext, UiEvent,
 };
 
 fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: bool) -> Color {
@@ -107,6 +107,7 @@ pub struct TextField {
     hovered: bool,
     disabled: bool,
     search: bool,
+    size: ComponentSize,
     scroll_x: f32,
 }
 impl TextField {
@@ -121,6 +122,7 @@ impl TextField {
             hovered: false,
             disabled: false,
             search: false,
+            size: ComponentSize::Standard,
             scroll_x: 0.0,
         }
     }
@@ -128,6 +130,10 @@ impl TextField {
         let mut field = Self::new(id, placeholder);
         field.search = true;
         field
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
     pub fn value(&self) -> &str {
         &self.value
@@ -181,7 +187,7 @@ impl Component for TextField {
         self.bounds = bounds;
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
-        Size::new(160.0, context.theme().control_height)
+        Size::new(160.0, context.theme().control_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         !self.disabled
@@ -352,6 +358,7 @@ struct Toggle {
     disabled: bool,
     progress: Transition,
     kind: ToggleKind,
+    size: ComponentSize,
 }
 impl Toggle {
     fn new(id: ComponentId, label: impl Into<String>, kind: ToggleKind) -> Self {
@@ -366,6 +373,7 @@ impl Toggle {
             disabled: false,
             progress: Transition::new(0.0),
             kind,
+            size: ComponentSize::Standard,
         }
     }
     fn set_checked(&mut self, checked: bool) {
@@ -377,6 +385,10 @@ impl Toggle {
     }
     fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
+    }
+    fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
     fn handle(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
@@ -531,6 +543,10 @@ macro_rules! toggle_component {
             pub fn set_disabled(&mut self, disabled: bool) {
                 self.inner.set_disabled(disabled);
             }
+            pub fn with_size(mut self, size: ComponentSize) -> Self {
+                self.inner = self.inner.with_size(size);
+                self
+            }
         }
         impl Component for $name {
             fn id(&self) -> ComponentId {
@@ -543,7 +559,7 @@ macro_rules! toggle_component {
                 self.inner.bounds = bounds;
             }
             fn measure(&self, _: Size, context: &UiContext) -> Size {
-                Size::new(130.0, context.theme().control_height)
+                Size::new(130.0, context.theme().control_height_for(self.inner.size))
             }
             fn focusable(&self) -> bool {
                 !self.inner.disabled
@@ -575,6 +591,7 @@ pub struct Slider {
     focused: bool,
     dragging: bool,
     disabled: bool,
+    size: ComponentSize,
 }
 impl Slider {
     pub fn new(id: ComponentId, label: impl Into<String>, min: f32, max: f32, value: f32) -> Self {
@@ -589,6 +606,7 @@ impl Slider {
             focused: false,
             dragging: false,
             disabled: false,
+            size: ComponentSize::Standard,
         }
     }
     pub fn value(&self) -> f32 {
@@ -600,6 +618,10 @@ impl Slider {
     pub fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
         self.dragging = false;
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
     fn set_from_x(&mut self, x: f32) {
         let track = self.bounds.width.max(1.0);
@@ -619,7 +641,7 @@ impl Component for Slider {
         self.bounds = bounds;
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
-        Size::new(180.0, context.theme().control_height)
+        Size::new(180.0, context.theme().control_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         !self.disabled
@@ -722,6 +744,8 @@ pub struct Dropdown {
     open: bool,
     focused: bool,
     disabled: bool,
+    size: ComponentSize,
+    option_height: f32,
     progress: Transition,
 }
 impl Dropdown {
@@ -734,6 +758,8 @@ impl Dropdown {
             open: false,
             focused: false,
             disabled: false,
+            size: ComponentSize::Standard,
+            option_height: 22.0,
             progress: Transition::new(0.0),
         }
     }
@@ -754,6 +780,10 @@ impl Dropdown {
             self.open = false;
         }
     }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
+    }
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -769,7 +799,7 @@ impl Dropdown {
         }
     }
     fn row_height(&self) -> f32 {
-        22.0
+        self.option_height
     }
 }
 impl Component for Dropdown {
@@ -793,7 +823,7 @@ impl Component for Dropdown {
         self.bounds = bounds;
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
-        Size::new(130.0, context.theme().control_height)
+        Size::new(130.0, context.theme().control_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         !self.disabled && !self.options.is_empty()
@@ -809,6 +839,7 @@ impl Component for Dropdown {
                     + self.options.len().min(5) as f32 * self.row_height()
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
+        self.option_height = context.theme().option_height_for(self.size);
         match event {
             UiEvent::FocusChanged { focused } => {
                 self.focused = focused;
@@ -945,6 +976,7 @@ pub struct Tabs {
     selected: usize,
     focused: bool,
     disabled: bool,
+    size: ComponentSize,
 }
 impl Tabs {
     pub fn new(id: ComponentId, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -955,6 +987,7 @@ impl Tabs {
             selected: 0,
             focused: false,
             disabled: false,
+            size: ComponentSize::Standard,
         }
     }
     pub fn selected_index(&self) -> usize {
@@ -964,6 +997,10 @@ impl Tabs {
         if !self.labels.is_empty() {
             self.selected = index.min(self.labels.len() - 1);
         }
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
 }
 impl Component for Tabs {
@@ -977,7 +1014,7 @@ impl Component for Tabs {
         self.bounds = bounds;
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
-        Size::new(160.0, context.theme().control_height)
+        Size::new(160.0, context.theme().control_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         !self.disabled && !self.labels.is_empty()
@@ -1073,6 +1110,7 @@ pub struct SelectionRow {
     selected: bool,
     focused: bool,
     disabled: bool,
+    size: ComponentSize,
 }
 impl SelectionRow {
     pub fn new(id: ComponentId, label: impl Into<String>) -> Self {
@@ -1083,6 +1121,7 @@ impl SelectionRow {
             selected: false,
             focused: false,
             disabled: false,
+            size: ComponentSize::Standard,
         }
     }
     pub fn selected(&self) -> bool {
@@ -1090,6 +1129,10 @@ impl SelectionRow {
     }
     pub fn set_selected(&mut self, selected: bool) {
         self.selected = selected;
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
 }
 impl Component for SelectionRow {
@@ -1103,7 +1146,7 @@ impl Component for SelectionRow {
         self.bounds = bounds;
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
-        Size::new(140.0, context.theme().control_height)
+        Size::new(140.0, context.theme().row_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         !self.disabled
@@ -1180,7 +1223,7 @@ pub struct ScrollList {
     selected: usize,
     scroll: usize,
     focused: bool,
-    row_height: f32,
+    size: ComponentSize,
 }
 impl ScrollList {
     pub fn new(id: ComponentId, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1191,7 +1234,7 @@ impl ScrollList {
             selected: 0,
             scroll: 0,
             focused: false,
-            row_height: 22.0,
+            size: ComponentSize::Standard,
         }
     }
     pub fn selected_index(&self) -> usize {
@@ -1202,8 +1245,17 @@ impl ScrollList {
             self.selected = index.min(self.items.len() - 1);
         }
     }
-    fn visible_rows(&self) -> usize {
-        (self.bounds.height / self.row_height).floor().max(1.0) as usize
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
+    }
+    fn row_height(&self, context: &UiContext) -> f32 {
+        context.theme().row_height_for(self.size)
+    }
+    fn visible_rows(&self, context: &UiContext) -> usize {
+        (self.bounds.height / self.row_height(context))
+            .floor()
+            .max(1.0) as usize
     }
 }
 impl Component for ScrollList {
@@ -1215,12 +1267,9 @@ impl Component for ScrollList {
     }
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
-        self.scroll = self
-            .scroll
-            .min(self.items.len().saturating_sub(self.visible_rows()));
     }
-    fn measure(&self, _: Size, _: &UiContext) -> Size {
-        Size::new(160.0, 88.0)
+    fn measure(&self, _: Size, context: &UiContext) -> Size {
+        Size::new(160.0, context.theme().row_height_for(self.size) * 4.0)
     }
     fn focusable(&self) -> bool {
         !self.items.is_empty()
@@ -1234,9 +1283,10 @@ impl Component for ScrollList {
             UiEvent::Scroll {
                 position, delta_y, ..
             } if self.bounds.contains(position) => {
+                let visible_rows = self.visible_rows(context);
+                let max_scroll = self.items.len().saturating_sub(visible_rows);
                 if delta_y < 0.0 {
-                    self.scroll =
-                        (self.scroll + 1).min(self.items.len().saturating_sub(self.visible_rows()));
+                    self.scroll = (self.scroll + 1).min(max_scroll);
                 } else {
                     self.scroll = self.scroll.saturating_sub(1);
                 }
@@ -1246,8 +1296,9 @@ impl Component for ScrollList {
                 position,
                 button: 0,
             } if self.bounds.contains(position) => {
-                let row =
-                    ((position.y - self.bounds.y) / self.row_height).floor() as usize + self.scroll;
+                let row = ((position.y - self.bounds.y) / self.row_height(context)).floor()
+                    as usize
+                    + self.scroll;
                 if row < self.items.len() {
                     self.selected = row;
                 }
@@ -1258,7 +1309,7 @@ impl Component for ScrollList {
                 ..
             } if context.focused() == Some(self.id) && !self.items.is_empty() => {
                 self.selected = (self.selected + 1).min(self.items.len() - 1);
-                if self.selected >= self.scroll + self.visible_rows() {
+                if self.selected >= self.scroll + self.visible_rows(context) {
                     self.scroll += 1;
                 }
                 true
@@ -1277,6 +1328,11 @@ impl Component for ScrollList {
     }
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
         let theme = context.theme();
+        let row_height = self.row_height(context);
+        let visible_rows = self.visible_rows(context);
+        let scroll = self
+            .scroll
+            .min(self.items.len().saturating_sub(visible_rows));
         painter.rounded_rect(
             self.bounds,
             theme.corner_radius(0),
@@ -1288,15 +1344,12 @@ impl Component for ScrollList {
             },
         );
         painter.push_clip(self.bounds);
-        for (offset, index) in (self.scroll..self.items.len())
-            .take(self.visible_rows())
-            .enumerate()
-        {
+        for (offset, index) in (scroll..self.items.len()).take(visible_rows).enumerate() {
             let row = Rect::new(
                 self.bounds.x + 2.0,
-                self.bounds.y + offset as f32 * self.row_height,
+                self.bounds.y + offset as f32 * row_height,
                 (self.bounds.width - 4.0).max(0.0),
-                self.row_height,
+                row_height,
             );
             if index == self.selected {
                 painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
@@ -1329,6 +1382,8 @@ pub struct ContextMenu {
     selected: usize,
     open: bool,
     focused: bool,
+    size: ComponentSize,
+    option_height: f32,
 }
 impl ContextMenu {
     pub fn new(id: ComponentId, options: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1339,6 +1394,8 @@ impl ContextMenu {
             selected: 0,
             open: false,
             focused: false,
+            size: ComponentSize::Standard,
+            option_height: 22.0,
         }
     }
     pub fn is_open(&self) -> bool {
@@ -1346,6 +1403,10 @@ impl ContextMenu {
     }
     pub fn selected_index(&self) -> usize {
         self.selected
+    }
+    pub fn with_size(mut self, size: ComponentSize) -> Self {
+        self.size = size;
+        self
     }
 }
 impl Component for ContextMenu {
@@ -1359,7 +1420,7 @@ impl Component for ContextMenu {
             self.bounds.width,
             self.bounds.height
                 + if self.open {
-                    self.options.len() as f32 * 22.0
+                    self.options.len() as f32 * self.option_height
                 } else {
                     0.0
                 },
@@ -1368,8 +1429,8 @@ impl Component for ContextMenu {
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
     }
-    fn measure(&self, _: Size, _: &UiContext) -> Size {
-        Size::new(138.0, 24.0)
+    fn measure(&self, _: Size, context: &UiContext) -> Size {
+        Size::new(138.0, context.theme().control_height_for(self.size))
     }
     fn focusable(&self) -> bool {
         true
@@ -1379,9 +1440,13 @@ impl Component for ContextMenu {
             && point.x >= self.bounds.x
             && point.x < self.bounds.x + self.bounds.width
             && point.y >= self.bounds.y + self.bounds.height
-            && point.y < self.bounds.y + self.bounds.height + self.options.len() as f32 * 22.0
+            && point.y
+                < self.bounds.y
+                    + self.bounds.height
+                    + self.options.len() as f32 * self.option_height
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
+        self.option_height = context.theme().option_height_for(self.size);
         match event {
             UiEvent::FocusChanged { focused } => {
                 self.focused = focused;
@@ -1401,8 +1466,8 @@ impl Component for ContextMenu {
                 position,
                 button: 0,
             } if self.open && self.bounds().contains(position) => {
-                let index =
-                    ((position.y - self.bounds.y - self.bounds.height) / 22.0).floor() as usize;
+                let index = ((position.y - self.bounds.y - self.bounds.height) / self.option_height)
+                    .floor() as usize;
                 if position.y >= self.bounds.y + self.bounds.height && index < self.options.len() {
                     self.selected = index;
                 }
@@ -1452,7 +1517,7 @@ impl Component for ContextMenu {
             self.bounds.x,
             self.bounds.y + self.bounds.height,
             self.bounds.width,
-            self.options.len() as f32 * 22.0,
+            self.options.len() as f32 * self.option_height,
         );
         painter.rounded_rect(
             popup,
@@ -1466,7 +1531,7 @@ impl Component for ContextMenu {
                 painter,
                 item,
                 popup.x + 8.0,
-                popup.y + i as f32 * 22.0 + 5.0,
+                popup.y + i as f32 * self.option_height + (self.option_height - 11.0) / 2.0,
                 theme.colors.text,
                 TextAlign::Left,
             );
@@ -1753,6 +1818,27 @@ impl Component for StatusLabel {
 mod tests {
     use super::*;
     use maple_ui_core::{Point, UiTree};
+
+    #[test]
+    fn controls_use_named_size_metrics_for_intrinsic_measurement() {
+        let context = UiContext::new(400.0, 200.0, 1.0);
+        let compact_field =
+            TextField::new(ComponentId(20), "Search").with_size(ComponentSize::Compact);
+        let large_field = TextField::new(ComponentId(21), "Search").with_size(ComponentSize::Large);
+        assert_eq!(compact_field.measure(Size::INFINITY, &context).height, 24.0);
+        assert_eq!(large_field.measure(Size::INFINITY, &context).height, 36.0);
+
+        let compact_dropdown =
+            Dropdown::new(ComponentId(22), ["A", "B"]).with_size(ComponentSize::Compact);
+        let large_row =
+            SelectionRow::new(ComponentId(23), "Player").with_size(ComponentSize::Large);
+        assert_eq!(
+            compact_dropdown.measure(Size::INFINITY, &context).height,
+            24.0
+        );
+        assert_eq!(large_row.measure(Size::INFINITY, &context).height, 36.0);
+    }
+
     #[test]
     fn text_field_edits_utf8_and_focuses_through_tree() {
         let mut tree = UiTree::new(200.0, 80.0, 1.0);
