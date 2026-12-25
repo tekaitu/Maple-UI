@@ -1,5 +1,5 @@
 //! Backend-replaceable rendering commands and compact transport encoding.
-//! The Minecraft adapter consumes this command stream; no graphics API is linked here.
+//! Host adapters consume this stream; no windowing or graphics API is linked here.
 
 use maple_ui_core::{Color, FontWeight, Painter, Rect, TextAlign, TextSize, TextStyle};
 
@@ -45,8 +45,8 @@ impl CommandBuffer {
         &self.commands
     }
 
-    /// Encodes commands as little-endian primitives for a low-allocation JNI boundary.
-    /// Each frame is length-prefixed and validated by the Java adapter before drawing.
+    /// Encodes commands as little-endian primitives for a compact host boundary.
+    /// Each frame is length-prefixed and must be validated by the receiving adapter.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(4 + self.commands.len() * 32);
         put_u32(&mut out, self.commands.len() as u32);

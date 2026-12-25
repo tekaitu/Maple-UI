@@ -26,7 +26,7 @@ pub enum Justify {
     SpaceEvenly,
 }
 
-/// Edge insets in logical Minecraft GUI coordinates.
+/// Edge insets in logical UI coordinates supplied by the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Padding {
     pub left: f32,

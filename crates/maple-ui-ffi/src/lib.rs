@@ -4,22 +4,22 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicI64, Ordering},
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
     },
 };
 
 use jni::{
-    objects::{JClass, JString},
+    objects::{GlobalRef, JClass, JFloatArray, JObject, JString, JValue},
     sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE},
-    JNIEnv,
+    JNIEnv, JavaVM,
 };
 use maple_ui_components::{
     Button, Checkbox, Container, ContextMenu, Dialog, Dropdown, IconButton, Panel, ScrollList,
     SearchField, SelectionRow, Slider, Switch, Tabs, Tooltip,
 };
 use maple_ui_core::{
-    Align, Component, ComponentId, ContainerLayout, Dimension, Key, LayoutItem, Padding, Point,
-    Rect, Theme, UiEvent, UiTree,
+    Align, Component, ComponentId, ContainerLayout, Dimension, FontMetrics, Key, LayoutItem,
+    Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -39,6 +39,86 @@ const TOOLTIP_TRIGGER: ComponentId = ComponentId(20);
 const TOOLTIP: ComponentId = ComponentId(21);
 const DIALOG_BUTTON: ComponentId = ComponentId(23);
 
+/// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
+struct JniTextMeasurer {
+    vm: JavaVM,
+    callback: GlobalRef,
+}
+
+impl TextMeasurer for JniTextMeasurer {
+    fn measure(&self, text: &str, style: TextStyle) -> FontMetrics {
+        self.measure_on_java(text, style).unwrap_or(FontMetrics {
+            advance: 0.0,
+            line_height: style.line_height.max(1.0),
+        })
+    }
+}
+
+impl JniTextMeasurer {
+    fn measure_on_java(&self, text: &str, style: TextStyle) -> Option<FontMetrics> {
+        let mut env = self.vm.get_env().ok()?;
+        let java_text = match env.new_string(text) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = env.exception_clear();
+                return None;
+            }
+        };
+        let java_text: JObject<'_> = java_text.into();
+        let weight = match style.weight {
+            maple_ui_core::FontWeight::Regular => 0,
+            maple_ui_core::FontWeight::Medium => 1,
+            maple_ui_core::FontWeight::Bold => 2,
+        };
+        let args = [
+            JValue::Object(&java_text),
+            JValue::Float(style.font_size),
+            JValue::Int(weight),
+        ];
+        let measured = match env.call_method(
+            self.callback.as_obj(),
+            "measure",
+            "(Ljava/lang/String;FI)[F",
+            &args,
+        ) {
+            Ok(value) => match value.l() {
+                Ok(value) => value,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    return None;
+                }
+            },
+            Err(_) => {
+                let _ = env.exception_clear();
+                return None;
+            }
+        };
+        let measured = JFloatArray::from(measured);
+        let Ok(length) = env.get_array_length(&measured) else {
+            let _ = env.exception_clear();
+            return None;
+        };
+        if length < 2 {
+            return None;
+        }
+        let mut values = [0.0_f32; 2];
+        if env
+            .get_float_array_region(&measured, 0, &mut values)
+            .is_err()
+        {
+            let _ = env.exception_clear();
+            return None;
+        }
+        if !values[0].is_finite() || values[0] < 0.0 || !values[1].is_finite() || values[1] <= 0.0 {
+            return None;
+        }
+        Some(FontMetrics {
+            advance: values[0],
+            line_height: values[1],
+        })
+    }
+}
+
 struct Session {
     tree: UiTree,
     commands: CommandBuffer,
@@ -47,8 +127,21 @@ struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
     fn new(width: f32, height: f32, scale: f32) -> Self {
+        Self::with_text_measurer(width, height, scale, None)
+    }
+
+    fn with_text_measurer(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
         let mut tree = UiTree::new(width, height, scale);
+        if let Some(text_measurer) = text_measurer {
+            tree.set_text_measurer(text_measurer);
+        }
         tree.add(
             None,
             Box::new(Panel::new(ROOT, "MAPLE UI · COMPONENT SHOWCASE")),
@@ -403,18 +496,26 @@ fn with_session<R>(id: jlong, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
 
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreate(
-    _env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass<'_>,
     width: jint,
     height: jint,
     scale: jfloat,
+    text_measurer: JObject<'_>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
+        let vm = env.get_java_vm().ok()?;
+        let callback = env.new_global_ref(text_measurer).ok()?;
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        sessions()
-            .lock()
-            .ok()?
-            .insert(id, Session::new(width as f32, height as f32, scale));
+        sessions().lock().ok()?.insert(
+            id,
+            Session::with_text_measurer(
+                width as f32,
+                height as f32,
+                scale,
+                Some(Arc::new(JniTextMeasurer { vm, callback })),
+            ),
+        );
         Some(id)
     }))
     .ok()

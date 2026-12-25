@@ -1,6 +1,6 @@
 # Maple-UI
 
-Maple-UI is a reusable Rust UI framework with a backend-neutral component tree and painter contract. The Maple Client integration runs it inside Minecraft 1.21.11: Rust owns layout, component state, focus, input routing, themes, and animations; the Java adapter maps drawing commands to Minecraft's `GuiGraphics` and `Font` APIs.
+Maple-UI is a reusable, host-neutral Rust UI framework with a backend-neutral component tree and painter contract. The verified Maple Client adapter runs it inside Minecraft 1.21.11: Rust owns layout, component state, focus, neutral input routing, themes, and animations; the Java adapter maps commands to Minecraft's `GuiGraphics` and supplies actual `Font` metrics through a callback. Supporting another Minecraft version requires an adapter/runtime verification, not changes to shared widgets.
 
 This is an incremental framework foundation, not a replacement for Maple Client's production `MapleComponentKit`. The Minecraft showcase remains test-only until the APIs have more production consumers.
 
@@ -44,14 +44,14 @@ The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts.
 - `UiContext` supplies the logical viewport, GUI scale factor, pointer/focus state, theme, and monotonic frame time.
 - `Painter` is the backend contract. Its primitives are rounded rectangles, text, clipping, and pop; it is not coupled to a graphics API.
 - Components include panels, buttons and icon buttons, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
-- Text has style, alignment, weight, clipping, and a measurement hook. `layout_text` supplies UTF-8-safe word wrapping.
+- Text has style, alignment, weight, clipping, and an injectable `TextMeasurer` contract. Hosts can provide real metrics; standalone use has a deterministic approximate fallback. `layout_text` supplies UTF-8-safe word wrapping.
 - `Transition` supplies deterministic easing for component state and overlays. Themes include Maple Graphite by default and Forest as an optional palette.
 
 See [Component and layout guide](docs/COMPONENTS.md) for usage and current capability boundaries.
 
 ## Minecraft integration
 
-The Java adapter stays in Maple Client because it owns Minecraft lifecycle, input and drawing. It loads an optional platform library from the mod resources and sends Minecraft GUI coordinates through JNI. The adapter validates and consumes a length-prefixed, little-endian command stream. Rust does not call OpenGL or Minecraft APIs, and a missing native library leaves the ordinary client launch path available.
+The Java adapter stays in Maple Client because it owns Minecraft lifecycle, input and drawing. It loads an optional platform library from the mod resources, sends logical GUI coordinates through JNI, and supplies a `HostTextMeasurer` callback based on the current Minecraft `Font`. The adapter validates and consumes a length-prefixed, little-endian command stream. Rust does not call graphics or Minecraft APIs, and a missing native library leaves the ordinary client launch path available.
 
 Build the native library and run the dedicated showcase GameTest from the Maple Client checkout:
 
@@ -77,15 +77,19 @@ The current captures under [screenshots](docs/screenshots/) come from the real M
 
 ## Runtime measurement
 
-The final full Windows Minecraft GameTest sampled 599 frames at 1280×720, GUI scale 2. The Rust showcase recorded 0.421 ms average screen draw time, 0.561 ms p95, 0.695 ms p99, 0.900 ms max, and 229 Maple draw operations per frame. Existing Maple menu variants in that run measured 3.284 ms (`menu`), 3.184 ms (`menu-fps`), and 1.061 ms (`menu-profiles`) average. These are one host's CPU-side screen measurements, not a GPU benchmark or a cross-hardware performance claim.
+The final Phase 3 Windows Minecraft GameTest sampled 530 Rust showcase frames at 1280×720, GUI scale 2. It recorded 0.456 ms average screen draw time, 0.639 ms p95, 0.746 ms p99, 1.210 ms max, and 229 Maple draw operations per frame. Existing Maple menu variants measured 3.393 ms (`menu`), 2.966 ms (`menu-fps`), and 1.068 ms (`menu-profiles`) average in this run. These are one host's CPU-side screen measurements, not a GPU benchmark or a cross-hardware performance claim.
 
-## Current boundaries
+## Compatibility and current boundaries
 
-- `maple-ui-core::ApproximateTextMeasurer` is the deterministic headless default. Minecraft paints text with its native `Font`; font-aware measurement is exposed as `TextMeasurer` but the current JNI adapter does not round-trip per-frame Minecraft font metrics into Rust layout.
+- Core, components, and render have no Minecraft, Fabric, Java, or JVM dependency. `maple-ui-ffi` is an optional JNI adapter; Maple Client's Java adapter owns Minecraft integration.
+- Verified Minecraft runtime: 1.21.11 with Fabric and Java 21. Other Minecraft versions are designed for but unverified and are not claimed supported.
+- Verified platform in this development session: Windows x86_64. Linux and macOS need completed platform CI/runtime jobs before support is claimed.
+- `maple-ui-core::ApproximateTextMeasurer` remains the deterministic headless default. Minecraft 1.21.11 now supplies actual host width and line-height metrics to Rust sizing. The provider is called synchronously by UI work and must remain on the host UI thread if its font backend is thread-affine.
 - Text inputs are single-line. Word wrapping is available as a core text-layout helper, but multi-line editing and caret/selection rendering are not part of the current controls.
 - The command protocol currently includes rounded rectangles, legacy and styled text, and clip push/pop. Gradients, textures, blur, and model previews are not implemented in this phase.
-- Rust is optional and only the current Windows development runtime is verified here. CI artifacts are required to verify other platforms.
 - The framework showcase is isolated from shipped Maple screens; production migration is intentionally deferred.
+
+See [Architecture](docs/ARCHITECTURE.md) for crate boundaries, JNI details, the compatibility matrix, and steps for adding another version adapter.
 
 ## License and attribution
 

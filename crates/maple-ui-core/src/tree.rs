@@ -2,8 +2,9 @@ use std::{any::Any, collections::HashMap};
 
 use crate::{
     Align, Component, ComponentId, ComponentLifecycle, ContainerLayout, Dimension, Justify, Key,
-    LayoutItem, Painter, Point, Rect, Size, UiContext, UiEvent,
+    LayoutItem, Painter, Point, Rect, Size, TextMeasurer, UiContext, UiEvent,
 };
+use std::sync::Arc;
 
 struct Node {
     component: Box<dyn Component>,
@@ -41,6 +42,10 @@ impl UiTree {
     pub fn set_theme(&mut self, theme: crate::Theme) {
         self.context.set_theme(theme);
     }
+    /// Installs the host text provider used during intrinsic component measurement.
+    pub fn set_text_measurer(&mut self, text_measurer: Arc<dyn TextMeasurer>) {
+        self.context.set_text_measurer(text_measurer);
+    }
 
     pub fn set_bounds(&mut self, id: ComponentId, bounds: Rect) -> bool {
         let Some(index) = self.node_index(id) else {
@@ -72,7 +77,7 @@ impl UiTree {
         self.node(id).map(|node| node.scroll_offset)
     }
 
-    /// Measures and positions nested containers in logical Minecraft GUI coordinates.
+    /// Measures and positions nested containers in logical viewport coordinates.
     pub fn layout(&mut self) {
         let viewport = self.context.viewport();
         for root in self.roots.clone() {
