@@ -11,6 +11,12 @@ pub enum DrawCommand {
         fill: Color,
         border: Color,
     },
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        spread: f32,
+        color: Color,
+    },
     Icon {
         id: u32,
         rect: Rect,
@@ -68,6 +74,18 @@ impl CommandBuffer {
                     put_f32(&mut out, *radius);
                     put_u32(&mut out, fill.0);
                     put_u32(&mut out, border.0);
+                }
+                DrawCommand::Shadow {
+                    rect,
+                    radius,
+                    spread,
+                    color,
+                } => {
+                    out.push(7);
+                    put_rect(&mut out, *rect);
+                    put_f32(&mut out, *radius);
+                    put_f32(&mut out, *spread);
+                    put_u32(&mut out, color.0);
                 }
                 DrawCommand::Icon { id, rect, color } => {
                     out.push(6);
@@ -141,6 +159,25 @@ impl Painter for CommandBuffer {
                 radius: radius.max(0.0),
                 fill,
                 border,
+            });
+        }
+    }
+
+    fn shadow(&mut self, rect: Rect, radius: f32, spread: f32, color: Color) {
+        let finite_geometry = [rect.x, rect.y, rect.width, rect.height, radius, spread]
+            .into_iter()
+            .all(f32::is_finite);
+        if finite_geometry
+            && !rect.is_empty()
+            && radius >= 0.0
+            && (0.0..=64.0).contains(&spread)
+            && color.0 >> 24 != 0
+        {
+            self.commands.push(DrawCommand::Shadow {
+                rect,
+                radius: radius.max(0.0),
+                spread,
+                color,
             });
         }
     }
@@ -230,5 +267,43 @@ mod tests {
         assert_eq!(&encoded[5..9], &1.0_f32.to_le_bytes());
         assert_eq!(encoded[33], 2);
         assert!(encoded.windows(5).any(|window| window == b"Maple"));
+    }
+
+    #[test]
+    fn shadow_command_uses_additive_wire_id_and_preserves_parameters() {
+        let mut commands = CommandBuffer::new();
+        commands.shadow(Rect::new(2.0, 3.0, 40.0, 20.0), 6.0, 8.0, Color(0x52000000));
+        let encoded = commands.encode();
+        assert_eq!(&encoded[0..4], &1_u32.to_le_bytes());
+        assert_eq!(encoded[4], 7);
+        assert_eq!(
+            &encoded[5..21],
+            &[2.0_f32, 3.0, 40.0, 20.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(&encoded[21..25], &6.0_f32.to_le_bytes());
+        assert_eq!(&encoded[25..29], &8.0_f32.to_le_bytes());
+        assert_eq!(&encoded[29..33], &0x52000000_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn invalid_shadow_geometry_is_not_emitted() {
+        let mut commands = CommandBuffer::new();
+        commands.shadow(
+            Rect::new(f32::NAN, 3.0, 40.0, 20.0),
+            6.0,
+            8.0,
+            Color(0x52000000),
+        );
+        commands.shadow(
+            Rect::new(2.0, 3.0, 40.0, 20.0),
+            6.0,
+            65.0,
+            Color(0x52000000),
+        );
+        commands.shadow(Rect::new(2.0, 3.0, 40.0, 20.0), 6.0, 8.0, Color(0));
+        assert!(commands.commands().is_empty());
     }
 }

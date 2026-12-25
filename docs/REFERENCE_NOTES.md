@@ -13,6 +13,30 @@ This note records implementation sources and which parts informed Maple-UI. It i
 | LabyMod | [LabyMod 4.6 settings update](https://laby.net/it/blog/85.the-settings-update---labymod-4-6), [legacy custom GUI protocol](https://docs.labymod.net/pages/server/minecraft/screen/) | The current settings update centralizes mods, widgets and addons, puts favorites first, supports search, and starts widget placement from settings. Legacy protocol provides percentage anchors and serializable widget state, but is not current LabyMod 4 implementation source. | No code or assets copied. |
 | Essential | [official source repository](https://github.com/SparkUniverse/Essential-Mod), [source license](https://github.com/SparkUniverse/Essential-Mod/blob/main/LICENSE) | Public source can clarify product behavior and lifecycle boundaries. | The repository uses a source-available license with restrictions on reuse and derivatives. No source copied or ported. |
 
+## Source-level component observations
+
+These notes come from the checked-out source trees, not only screenshots. PolyUI's `component/Inputtable.kt` centralizes enabled/input acceptance and focus lifecycle: disabling drops the component from input routing, hover entry/exit are state transitions, and its default palette recolor timing is 0.08 seconds. `renderer/Renderer.kt` includes a `dropShadow(x, y, width, height, blur, spread, radius)` contract, so shadows belong to the renderer surface contract rather than to individual button implementations. Maple previously had no corresponding neutral paint operation; this increment adds `Painter::shadow` and a versioned command which the 1.21.11 host maps to Maple's established five-layer rounded shadow.
+
+OneConfig's current `modules/ui` source places option rows and UI-specific bridges in separate packages, while `ui-compat` carries theme compatibility. Its theme includes shadow enable/color and an 0.06 light / 0.08 dark hover-overlay alpha. This supports keeping shared interaction states and surface tokens in the component/theme layer. Maple now centralizes a shadow tint in `ThemePalette`; popup/dialog shadows inherit their animation alpha and do not hardcode separate brand colors.
+
+PolyPlus is the OneClient ecosystem's user-facing Fabric mod and has a GPL-3.0 license with a Minecraft linking exception. Its build depends on PolyUI and OneConfig, whose own source has LGPL-3.0 terms and a separate accreditation request. The OneClient repository itself is not the general widget library. Maple uses the source to understand ownership boundaries and behavior; no PolyUI, OneConfig, PolyPlus, or OneClient source/assets were copied. Direct source reuse remains inappropriate for this separate Maple framework without an explicit licensing review.
+
+## Concrete Maple comparison and implementation
+
+| Reference behavior | Maple before this increment | Change made | Remaining difference |
+| --- | --- | --- | --- |
+| PolyUI renderer accepts a drop shadow with blur, spread, and radius; elevated surfaces can share one host renderer effect. | Rust `Painter` could emit only rounded fill/border, text, icons, and clips. Java's `Gfx.shadow` existed but Rust components could not reach it. | Added a neutral shadow paint operation, stable command ID 7, Graphite theme shadow tint, Java adapter validation, and forwarding to `Gfx.shadow`. Panels, action cards on hover, dropdown/context-menu popups, and dialogs now emit shadows. | Maple's current host effect is a five-layer soft shadow, not a Gaussian blur renderer. It is intentionally bounded to transient/elevated UI so the Minecraft GUI path does not multiply shadow work across HUD elements. |
+| PolyUI `Inputtable` provides shared hover/pressed/focus states and 0.08 s default recolor transition. | Maple already had central Rust input, focus and animation behavior; its main mismatches were missing renderer capability for elevation and use of Minecraft's default font in the Rust adapter. | Preserve current state and motion code; use the new renderer effect for surfaces, fade popup shadow alpha with the popup transition, and resolve Maple's regular Inter and semibold body/small/display resources in both host measurement and drawing. | PolyUI supports renderer-specific blur and richer operations that Maple has not added to the neutral contract. Maple font metrics still inherit Minecraft's base line-height API. |
+| OneConfig theme exposes reusable shadow and hover-overlay tokens. | Maple's theme had color levels, borders, radius, density and spacing, but no shadow token. | Add `ThemePalette::shadow` shared by both Maple Graphite and Forest palettes. | No per-component shadow enable/blur theme controls yet; callers opt into the primitive where elevation is appropriate. |
+
+## Effect capability and fallback
+
+- **Rounded fill and border:** implemented using Minecraft's GUI draw pipeline.
+- **Alpha/translucent fill:** supported through ARGB colors. Screen backdrop blur is host-owned and runs before the component command list.
+- **Soft shadow:** implemented as five expanding rounded layers by the existing Minecraft helper; custom backends may omit the optional painter call.
+- **Per-region blur:** not present in the neutral command contract. The deliberate host fallback is the requested translucent fill, existing screen-level blur when available, plus the crisp edge/shadow. This avoids an expensive capture/blur allocation for each widget and does not label a sheen as blur.
+- **Gradient:** not yet exposed in the Painter contract. Current components use flat theme surfaces and state-driven color interpolation; no gradient fallback is claimed.
+
 ## Maple decisions applied
 
 - Keep shared component state, layout, focus, pointer capture, animation, theme values, and draw-command creation in Rust. Host font and rendering work stays behind replaceable contracts.

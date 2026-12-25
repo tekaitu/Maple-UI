@@ -41,6 +41,7 @@ impl Component for Panel {
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
         let theme = context.theme();
         let colors = theme.colors;
+        painter.shadow(self.bounds, theme.corner_radius(2), 8.0, colors.shadow);
         painter.rounded_rect(
             self.bounds,
             theme.corner_radius(2),
@@ -70,5 +71,31 @@ impl Component for Panel {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maple_ui_render::{CommandBuffer, DrawCommand};
+
+    #[test]
+    fn panel_paints_elevation_before_its_surface() {
+        let mut panel = Panel::new(ComponentId(1), "Surface");
+        panel.set_bounds(Rect::new(10.0, 12.0, 180.0, 96.0));
+        let mut commands = CommandBuffer::new();
+        panel.paint(&mut commands, &UiContext::new(240.0, 160.0, 1.0));
+
+        assert!(matches!(
+            commands.commands().first(),
+            Some(DrawCommand::Shadow { rect, spread, color, .. })
+                if *rect == panel.bounds()
+                    && *spread == 8.0
+                    && *color == maple_ui_core::Theme::default().colors.shadow
+        ));
+        assert!(matches!(
+            commands.commands().get(1),
+            Some(DrawCommand::RoundedRect { rect, .. }) if *rect == panel.bounds()
+        ));
     }
 }

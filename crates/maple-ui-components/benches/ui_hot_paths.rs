@@ -1,8 +1,8 @@
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
 use maple_ui_components::{Button, Container, HudWidgetRow, Switch};
 use maple_ui_core::{
-    Component, ComponentId, ContainerLayout, Dimension, Key, LayoutItem, Point, Rect, Theme,
-    UiEvent, UiTree,
+    Component, ComponentId, ContainerLayout, Dimension, Key, LayoutItem, Painter, Point, Rect,
+    Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -173,6 +173,42 @@ fn ui_hot_paths(criterion: &mut Criterion) {
     });
     render.bench_function("jni_stream_encode_32_hud_rows", |b| {
         b.iter(|| black_box(commands.encode()))
+    });
+    render.bench_function("shadow_command_generation_32_surfaces", |b| {
+        b.iter(|| {
+            commands.clear();
+            for index in 0..32_u32 {
+                commands.shadow(
+                    Rect::new(
+                        (index % 8) as f32 * 120.0,
+                        (index / 8) as f32 * 64.0,
+                        112.0,
+                        56.0,
+                    ),
+                    8.0,
+                    6.0,
+                    maple_ui_core::Color(0x52000000),
+                );
+            }
+            black_box(commands.commands().len());
+        })
+    });
+    let mut shadow_stream = CommandBuffer::new();
+    for index in 0..32_u32 {
+        shadow_stream.shadow(
+            Rect::new(
+                (index % 8) as f32 * 120.0,
+                (index / 8) as f32 * 64.0,
+                112.0,
+                56.0,
+            ),
+            8.0,
+            6.0,
+            maple_ui_core::Color(0x52000000),
+        );
+    }
+    render.bench_function("jni_stream_encode_32_shadows", |b| {
+        b.iter(|| black_box(shadow_stream.encode()))
     });
     render.finish();
 }

@@ -61,6 +61,11 @@ fn mix_color(a: Color, b: Color, amount: f32) -> Color {
     Color(result)
 }
 
+fn fade_color(color: Color, opacity: f32) -> Color {
+    let alpha = (((color.0 >> 24) & 0xFF) as f32 * opacity.clamp(0.0, 1.0)).round() as u32;
+    Color((color.0 & 0x00FF_FFFF) | (alpha << 24))
+}
+
 /// Transparent structural element. Its children are measured by the shared `UiTree` layout engine.
 pub struct Container {
     id: ComponentId,
@@ -1160,6 +1165,12 @@ impl Component for Dropdown {
             self.bounds.y + self.bounds.height,
             self.bounds.width,
             shown as f32 * self.row_height() * progress,
+        );
+        painter.shadow(
+            menu,
+            theme.corner_radius(0),
+            5.0,
+            fade_color(theme.colors.shadow, progress),
         );
         painter.rounded_rect(
             menu,
@@ -2535,6 +2546,12 @@ impl Component for ContextMenu {
             self.bounds.width,
             self.visible_rows() as f32 * self.option_height * progress,
         );
+        painter.shadow(
+            popup,
+            theme.corner_radius(0),
+            5.0,
+            fade_color(theme.colors.shadow, progress),
+        );
         painter.rounded_rect(
             popup,
             theme.corner_radius(0),
@@ -2878,6 +2895,12 @@ impl Component for Dialog {
         let overlay = Color(((153.0 * progress) as u32) << 24);
         painter.rounded_rect(self.bounds, 0.0, overlay, Color::TRANSPARENT);
         let panel = self.panel_bounds();
+        painter.shadow(
+            panel,
+            theme.corner_radius(2),
+            9.0,
+            fade_color(theme.colors.shadow, progress),
+        );
         let surface =
             Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
         let border =
@@ -2938,7 +2961,7 @@ impl Component for Dialog {
         painter.styled_text(
             "ESC  CANCEL",
             panel.x + panel.width - 14.0,
-            panel.y + panel.height - 20.0,
+            panel.y + 12.0,
             TextStyle::small()
                 .with_color(theme.colors.primary)
                 .with_align(TextAlign::Right)
