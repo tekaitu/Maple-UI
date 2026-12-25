@@ -23,7 +23,9 @@ pub struct UiTree {
     nodes: Vec<Node>,
     indices: HashMap<ComponentId, usize>,
     roots: Vec<ComponentId>,
+    pointer_capture: HashMap<u8, ComponentId>,
     context: UiContext,
+    layout_dirty: bool,
 }
 
 impl UiTree {
@@ -32,7 +34,9 @@ impl UiTree {
             nodes: Vec::new(),
             indices: HashMap::new(),
             roots: Vec::new(),
+            pointer_capture: HashMap::new(),
             context: UiContext::new(width, height, scale_factor),
+            layout_dirty: true,
         }
     }
 
@@ -41,10 +45,12 @@ impl UiTree {
     }
     pub fn set_theme(&mut self, theme: crate::Theme) {
         self.context.set_theme(theme);
+        self.layout_dirty = true;
     }
     /// Installs the host text provider used during intrinsic component measurement.
     pub fn set_text_measurer(&mut self, text_measurer: Arc<dyn TextMeasurer>) {
         self.context.set_text_measurer(text_measurer);
+        self.layout_dirty = true;
     }
 
     pub fn set_bounds(&mut self, id: ComponentId, bounds: Rect) -> bool {
@@ -52,6 +58,7 @@ impl UiTree {
             return false;
         };
         self.nodes[index].component.set_bounds(bounds);
+        self.layout_dirty = true;
         true
     }
 
@@ -61,6 +68,7 @@ impl UiTree {
             return false;
         };
         self.nodes[index].container = Some(layout);
+        self.layout_dirty = true;
         true
     }
 
@@ -70,7 +78,14 @@ impl UiTree {
             return false;
         };
         self.nodes[index].item = item;
+        self.layout_dirty = true;
         true
+    }
+
+    /// Marks intrinsic measurements or externally changed component state as stale.
+    /// The next call to [`UiTree::layout`] will measure and position the tree again.
+    pub fn invalidate_layout(&mut self) {
+        self.layout_dirty = true;
     }
 
     pub fn scroll_offset(&self, id: ComponentId) -> Option<f32> {
@@ -79,8 +94,13 @@ impl UiTree {
 
     /// Measures and positions nested containers in logical viewport coordinates.
     pub fn layout(&mut self) {
+        if !self.layout_dirty {
+            return;
+        }
+        self.layout_dirty = false;
         let viewport = self.context.viewport();
-        for root in self.roots.clone() {
+        for root_index in 0..self.roots.len() {
+            let root = self.roots[root_index];
             if self.node(root).is_some_and(|node| node.container.is_some()) {
                 self.layout_node(root, Rect::new(0.0, 0.0, viewport.width, viewport.height));
             }
@@ -117,6 +137,7 @@ impl UiTree {
             content_extent: 0.0,
             scroll_max: 0.0,
         });
+        self.layout_dirty = true;
         Ok(())
     }
 
@@ -129,6 +150,7 @@ impl UiTree {
             self.remove(child);
         }
         let node = self.nodes.remove(index);
+        self.pointer_capture.retain(|_, captured| *captured != id);
         self.indices.remove(&id);
         for next in index..self.nodes.len() {
             self.indices.insert(self.nodes[next].component.id(), next);
@@ -147,6 +169,7 @@ impl UiTree {
         }
         let mut component = node.component;
         component.lifecycle(ComponentLifecycle::Unmounted);
+        self.layout_dirty = true;
         true
     }
 
@@ -162,6 +185,7 @@ impl UiTree {
                 scale_factor,
             } => {
                 self.context.resize(width, height, scale_factor);
+                self.layout_dirty = true;
                 self.layout();
                 self.broadcast(UiEvent::Resize {
                     width,
@@ -187,13 +211,25 @@ impl UiTree {
                     });
                     self.change_focus(focus);
                 }
-                target.is_some_and(|id| {
-                    self.dispatch_bubble(id, UiEvent::PointerDown { position, button })
-                })
+                let handled = target.and_then(|id| {
+                    self.dispatch_bubble_to(id, UiEvent::PointerDown { position, button })
+                });
+                if let Some(handler) = handled {
+                    self.pointer_capture.insert(button, handler);
+                    true
+                } else {
+                    false
+                }
             }
             UiEvent::PointerUp { position, button } => {
                 self.context.move_pointer(position);
-                self.broadcast(UiEvent::PointerUp { position, button })
+                // Hover state follows the release position even when the pointer is captured.
+                self.broadcast(UiEvent::PointerMoved { position });
+                let captured = self.pointer_capture.remove(&button);
+                let target = captured.or_else(|| self.hit_target(position));
+                target.is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::PointerUp { position, button })
+                })
             }
             UiEvent::Scroll {
                 position,
@@ -269,7 +305,7 @@ impl UiTree {
         let gap = layout.gap.max(0.0);
         let mut sizes = Vec::with_capacity(children.len());
         let mut fixed_total = 0.0;
-        let mut fill_total = 0.0;
+        let mut fill_min_total = 0.0;
         for child in &children {
             let child_index = self.node_index(*child).unwrap();
             let measured = self.nodes[child_index]
@@ -282,10 +318,7 @@ impl UiTree {
                 item.height
             };
             let base = match dim {
-                Dimension::Fill(weight) => {
-                    fill_total += weight.max(0.0);
-                    0.0
-                }
+                Dimension::Fill(_) => axis_main(layout.axis, item.min.width, item.min.height),
                 other => resolve_dimension(
                     other,
                     axis_main(layout.axis, measured.width, measured.height),
@@ -297,25 +330,19 @@ impl UiTree {
                 axis_main(layout.axis, item.min.width, item.min.height),
                 axis_main(layout.axis, item.max.width, item.max.height),
             );
-            fixed_total += base;
+            if matches!(dim, Dimension::Fill(_)) {
+                fill_min_total += base;
+            } else {
+                fixed_total += base;
+            }
             sizes.push((base, measured, item));
         }
         let gaps_total = gap * children.len().saturating_sub(1) as f32;
-        let remaining = (main_available - fixed_total - gaps_total).max(0.0);
-        for (size, _, item) in &mut sizes {
-            let dim = if layout.axis == crate::Axis::Horizontal {
-                item.width
-            } else {
-                item.height
-            };
-            if let Dimension::Fill(weight) = dim {
-                *size = constrain(
-                    remaining * weight.max(0.0) / fill_total.max(f32::EPSILON),
-                    axis_main(layout.axis, item.min.width, item.min.height),
-                    axis_main(layout.axis, item.max.width, item.max.height),
-                );
-            }
-        }
+        distribute_fill(
+            &mut sizes,
+            layout.axis,
+            (main_available - fixed_total - gaps_total - fill_min_total).max(0.0),
+        );
         let content_main = sizes.iter().map(|(size, _, _)| *size).sum::<f32>() + gaps_total;
         let max_scroll = (content_main - main_available).max(0.0);
         let scroll = if layout.scrollable {
@@ -355,10 +382,13 @@ impl UiTree {
             } else {
                 item.width
             };
-            let cross = match cross_dim {
-                Dimension::Fill(_) if align == Align::Stretch => cross_available,
-                Dimension::Fill(_) => measured_cross.min(cross_available),
-                other => resolve_dimension(other, measured_cross, cross_available),
+            let cross = if align == Align::Stretch {
+                cross_available
+            } else {
+                match cross_dim {
+                    Dimension::Fill(_) => measured_cross.min(cross_available),
+                    other => resolve_dimension(other, measured_cross, cross_available),
+                }
             };
             let cross = constrain(cross, cross_min, cross_max);
             let cross_pos = match align {
@@ -377,12 +407,12 @@ impl UiTree {
     }
 
     fn move_focus(&mut self, backwards: bool) -> bool {
-        let focusable: Vec<ComponentId> = self
-            .nodes
-            .iter()
-            .filter(|node| node.component.focusable())
-            .map(|node| node.component.id())
-            .collect();
+        // Match keyboard order to visual tree order. Insertion order differs when a
+        // nested branch is added before a later sibling.
+        let mut focusable = Vec::new();
+        for root in &self.roots {
+            self.collect_focusable(*root, &mut focusable);
+        }
         if focusable.is_empty() {
             self.change_focus(None);
             return false;
@@ -449,22 +479,54 @@ impl UiTree {
         }
         handled
     }
-    fn dispatch_bubble(&mut self, mut id: ComponentId, event: UiEvent) -> bool {
+    fn dispatch_bubble(&mut self, id: ComponentId, event: UiEvent) -> bool {
+        self.dispatch_bubble_to(id, event).is_some()
+    }
+    fn dispatch_bubble_to(&mut self, mut id: ComponentId, event: UiEvent) -> Option<ComponentId> {
         loop {
-            let Some(index) = self.node_index(id) else {
-                return false;
-            };
+            let index = self.node_index(id)?;
             if self.nodes[index]
                 .component
                 .handle_event(event.clone(), &self.context)
             {
-                return true;
+                return Some(id);
             }
-            let Some(parent) = self.nodes[index].parent else {
+            id = self.nodes[index].parent?;
+        }
+    }
+    fn collect_focusable(&self, id: ComponentId, out: &mut Vec<ComponentId>) {
+        let Some(node) = self.node(id) else {
+            return;
+        };
+        if node.component.focusable() && self.visible_in_clips(id) {
+            out.push(id);
+        }
+        for child in &node.children {
+            self.collect_focusable(*child, out);
+        }
+    }
+    fn visible_in_clips(&self, id: ComponentId) -> bool {
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        if node.component.bounds().is_empty() {
+            return false;
+        }
+        let mut visible = node.component.bounds();
+        let mut parent = node.parent;
+        while let Some(parent_id) = parent {
+            let Some(parent_node) = self.node(parent_id) else {
                 return false;
             };
-            id = parent;
+            if parent_node.container.is_some_and(|layout| layout.clip) {
+                visible = visible.intersection(parent_node.clip_bounds);
+                if visible.is_empty() {
+                    return false;
+                }
+            }
+            parent = parent_node.parent;
         }
+        true
     }
     fn hit_target(&self, point: Point) -> Option<ComponentId> {
         self.roots
@@ -571,6 +633,107 @@ fn constrain(value: f32, min: f32, max: f32) -> f32 {
     value.max(min.max(0.0)).min(max.max(min.max(0.0)))
 }
 
+/// Distributes extra main-axis space among fill children while respecting maximum sizes.
+/// Space rejected by a capped child is offered to the remaining fill children.
+fn distribute_fill(sizes: &mut [(f32, Size, LayoutItem)], axis: crate::Axis, mut remaining: f32) {
+    while remaining > f32::EPSILON {
+        let total_weight = sizes
+            .iter()
+            .filter_map(|(size, _, item)| {
+                let dimension = if axis == crate::Axis::Horizontal {
+                    item.width
+                } else {
+                    item.height
+                };
+                let Dimension::Fill(weight) = dimension else {
+                    return None;
+                };
+                let minimum = axis_main(axis, item.min.width, item.min.height).max(0.0);
+                let maximum = axis_main(axis, item.max.width, item.max.height).max(minimum);
+                (weight.is_finite() && weight > 0.0 && *size < maximum).then_some(weight)
+            })
+            .sum::<f32>();
+        if !total_weight.is_finite() || total_weight <= f32::EPSILON {
+            break;
+        }
+
+        let mut has_capped_child = false;
+        for (size, _, item) in sizes.iter() {
+            let dimension = if axis == crate::Axis::Horizontal {
+                item.width
+            } else {
+                item.height
+            };
+            let Dimension::Fill(weight) = dimension else {
+                continue;
+            };
+            if !weight.is_finite() || weight <= 0.0 {
+                continue;
+            }
+            let minimum = axis_main(axis, item.min.width, item.min.height).max(0.0);
+            let maximum = axis_main(axis, item.max.width, item.max.height).max(minimum);
+            if *size >= maximum {
+                continue;
+            }
+            let capacity = maximum - *size;
+            let share = remaining * weight / total_weight;
+            if capacity <= share {
+                has_capped_child = true;
+            }
+        }
+
+        if !has_capped_child {
+            for (size, _, item) in sizes.iter_mut() {
+                let dimension = if axis == crate::Axis::Horizontal {
+                    item.width
+                } else {
+                    item.height
+                };
+                if let Dimension::Fill(weight) = dimension {
+                    if weight.is_finite() && weight > 0.0 {
+                        let minimum = axis_main(axis, item.min.width, item.min.height).max(0.0);
+                        let maximum = axis_main(axis, item.max.width, item.max.height).max(minimum);
+                        if *size < maximum {
+                            *size += remaining * weight / total_weight;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+
+        let mut consumed = 0.0;
+        for (size, _, item) in sizes.iter_mut() {
+            let dimension = if axis == crate::Axis::Horizontal {
+                item.width
+            } else {
+                item.height
+            };
+            let Dimension::Fill(weight) = dimension else {
+                continue;
+            };
+            if !weight.is_finite() || weight <= 0.0 {
+                continue;
+            }
+            let minimum = axis_main(axis, item.min.width, item.min.height).max(0.0);
+            let maximum = axis_main(axis, item.max.width, item.max.height).max(minimum);
+            if *size >= maximum {
+                continue;
+            }
+            let capacity = maximum - *size;
+            let share = remaining * weight / total_weight;
+            if capacity <= share {
+                *size += capacity;
+                consumed += capacity;
+            }
+        }
+        if consumed <= f32::EPSILON {
+            break;
+        }
+        remaining = (remaining - consumed).max(0.0);
+    }
+}
+
 impl Drop for UiTree {
     fn drop(&mut self) {
         for node in &mut self.nodes {
@@ -583,11 +746,14 @@ impl Drop for UiTree {
 mod tests {
     use super::*;
     use crate::{Color, TextAlign, TextSize};
+    use std::cell::Cell;
     struct Probe {
         id: ComponentId,
         bounds: Rect,
         focusable: bool,
         hits: usize,
+        pointer_ups: usize,
+        measure_count: Cell<usize>,
     }
     impl Component for Probe {
         fn id(&self) -> ComponentId {
@@ -599,11 +765,21 @@ mod tests {
         fn set_bounds(&mut self, bounds: Rect) {
             self.bounds = bounds;
         }
+        fn measure(&self, available: Size, _: &UiContext) -> Size {
+            self.measure_count.set(self.measure_count.get() + 1);
+            Size::new(
+                self.bounds.width.min(available.width),
+                self.bounds.height.min(available.height),
+            )
+        }
         fn focusable(&self) -> bool {
             self.focusable
         }
-        fn handle_event(&mut self, _: UiEvent, _: &UiContext) -> bool {
+        fn handle_event(&mut self, event: UiEvent, _: &UiContext) -> bool {
             self.hits += 1;
+            if matches!(event, UiEvent::PointerUp { .. }) {
+                self.pointer_ups += 1;
+            }
             true
         }
         fn paint(&self, _: &mut dyn Painter, _: &UiContext) {}
@@ -634,6 +810,8 @@ mod tests {
             bounds: Rect::default(),
             focusable,
             hits: 0,
+            pointer_ups: 0,
+            measure_count: Cell::new(0),
         }
     }
 
@@ -681,6 +859,7 @@ mod tests {
         let right = tree.component::<Probe>(ComponentId(3)).unwrap().bounds;
         assert_eq!(left.x, 5.0);
         assert_eq!(left.width, 43.0);
+        assert_eq!(left.height, 40.0);
         assert_eq!(right.x, 52.0);
         tree.dispatch(UiEvent::Resize {
             width: 200.0,
@@ -694,6 +873,133 @@ mod tests {
                 .width,
             93.0
         );
+    }
+
+    #[test]
+    fn flex_layout_reallocates_space_after_a_child_reaches_its_maximum() {
+        let mut tree = UiTree::new(100.0, 40.0, 1.0);
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(2, false)))
+            .unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(3, false)))
+            .unwrap();
+        tree.set_container_layout(ComponentId(1), ContainerLayout::row(0.0));
+        tree.set_layout_item(ComponentId(1), LayoutItem::fill());
+        tree.set_layout_item(
+            ComponentId(2),
+            LayoutItem::fill().constrained(Size::ZERO, Size::new(20.0, 40.0)),
+        );
+        tree.set_layout_item(ComponentId(3), LayoutItem::fill());
+        tree.layout();
+
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .bounds
+                .width,
+            20.0
+        );
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(3))
+                .unwrap()
+                .bounds
+                .width,
+            80.0
+        );
+    }
+
+    #[test]
+    fn layout_skips_measurement_until_geometry_is_invalidated() {
+        let mut tree = UiTree::new(120.0, 50.0, 1.0);
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(2, false)))
+            .unwrap();
+        tree.set_container_layout(ComponentId(1), ContainerLayout::row(0.0));
+
+        tree.layout();
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .measure_count
+                .get(),
+            1
+        );
+        tree.layout();
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .measure_count
+                .get(),
+            1
+        );
+
+        tree.invalidate_layout();
+        tree.layout();
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .measure_count
+                .get(),
+            2
+        );
+    }
+
+    #[test]
+    fn pointer_up_returns_to_the_component_that_received_pointer_down() {
+        let mut tree = UiTree::new(120.0, 50.0, 1.0);
+        let mut first = probe(1, false);
+        first.bounds = Rect::new(0.0, 0.0, 50.0, 40.0);
+        let mut second = probe(2, false);
+        second.bounds = Rect::new(60.0, 0.0, 50.0, 40.0);
+        tree.add(None, Box::new(first)).unwrap();
+        tree.add(None, Box::new(second)).unwrap();
+
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::PointerUp {
+            position: Point::new(70.0, 20.0),
+            button: 0,
+        });
+
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(1)).unwrap().pointer_ups,
+            1
+        );
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2)).unwrap().pointer_ups,
+            0
+        );
+    }
+
+    #[test]
+    fn tab_focus_follows_nested_paint_order_instead_of_storage_order() {
+        let mut tree = UiTree::new(180.0, 80.0, 1.0);
+        let mut root = probe(1, false);
+        root.bounds = Rect::new(0.0, 0.0, 180.0, 80.0);
+        let mut group = probe(2, false);
+        group.bounds = Rect::new(0.0, 0.0, 80.0, 80.0);
+        let mut later_sibling = probe(3, true);
+        later_sibling.bounds = Rect::new(90.0, 0.0, 80.0, 40.0);
+        let mut nested = probe(4, true);
+        nested.bounds = Rect::new(8.0, 8.0, 60.0, 32.0);
+        tree.add(None, Box::new(root)).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(group)).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(later_sibling))
+            .unwrap();
+        tree.add(Some(ComponentId(2)), Box::new(nested)).unwrap();
+
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false,
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(4)));
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false,
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(3)));
     }
 
     #[test]

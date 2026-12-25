@@ -33,6 +33,8 @@ pub enum FontWeight {
 /// Backend-neutral paint operations. The interface uses logical UI coordinates only.
 pub trait Painter {
     fn rounded_rect(&mut self, rect: crate::Rect, radius: f32, fill: Color, border: Color);
+    /// Draws one host-provided atlas glyph. IDs are opaque to the framework.
+    fn icon(&mut self, _id: u32, _rect: crate::Rect, _color: Color) {}
     fn text(&mut self, value: &str, x: f32, y: f32, color: Color, align: TextAlign, size: TextSize);
     /// Rich text hook. Legacy backends still receive the nearest supported size.
     fn styled_text(&mut self, value: &str, x: f32, y: f32, style: crate::TextStyle) {

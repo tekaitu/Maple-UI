@@ -22,5 +22,5 @@ pub use paint::{Color, FontWeight, Painter, TextAlign, TextSize};
 pub use text::{
     layout_text, ApproximateTextMeasurer, FontMetrics, TextLayout, TextMeasurer, TextStyle,
 };
-pub use theme::{Theme, ThemePalette, ThemeVariant};
+pub use theme::{ComponentMetrics, ComponentSize, Theme, ThemePalette, ThemeVariant};
 pub use tree::UiTree;

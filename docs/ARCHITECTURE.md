@@ -24,7 +24,7 @@ maple-ui-components   maple-ui-render
 | `maple-ui-render` | generic draw commands, clipping/layer data, compact command encoding | a graphics backend, Minecraft mappings, Java classes |
 | `maple-ui-ffi` | optional JNI session ownership, host text-measurement callback bridge, showcase composition | reusable framework policy or Minecraft classes |
 
-Maple Client's Java adapter owns Minecraft screen lifecycle, Minecraft input translation, actual `GuiGraphics` rendering, `Font` integration, resource reload hooks, and optional native library loading. The test/demo screen is isolated there. Production screens continue to use `MapleComponentKit`.
+Maple Client's Java adapter owns Minecraft screen lifecycle, Minecraft input translation, actual `GuiGraphics` rendering, `Font` integration, resource reload hooks, and optional native library loading. The showcase remains isolated as a test/demo screen. The production dashboard is the first screen using Maple-UI; other production screens continue to use `MapleComponentKit` as migration fallback.
 
 The Java class currently has a package-specific JNI symbol name because it is the host adapter entry point. The callable contract beneath it is version-neutral: logical viewport and pointer coordinates, numeric key/button values, UTF-8 text, a host metrics callback, and a bounded command byte stream. A new Minecraft adapter can retain this bridge class/API or provide a small JNI forwarding shim. No shared component needs changing for that choice.
 
@@ -32,7 +32,7 @@ The Java class currently has a package-specific JNI symbol name because it is th
 
 1. A host adapter creates a `UiTree` with logical viewport dimensions and its GUI scale, then installs a `TextMeasurer` implementation if the host has native fonts.
 2. The adapter translates pointer, scroll, text, key, resize, and frame events into `UiEvent`. Coordinates are in the same logical units as the viewport; the adapter maps physical input to these units once.
-3. `UiTree` owns mounted components, tree relations, layout specs, scroll state, focus, and event propagation. Resize recomputes layout. Widgets use the shared context for theme, time, and text metrics.
+3. `UiTree` owns mounted components, tree relations, layout specs, scroll state, focus, pointer capture, and event propagation. Resize recomputes layout. Widgets use the shared context for theme, time, and text metrics.
 4. Components emit backend-neutral `Painter` calls. `maple-ui-render` stores these as drawing commands and encodes them for the host boundary.
 5. The host validates and executes commands using its rendering APIs. Rust does not own GPU handles or host resources.
 
@@ -46,7 +46,11 @@ Providers should be deterministic for the duration of a layout pass and be calle
 
 ## Input and focus
 
-The host adapter translates native input into the neutral `UiEvent` types. The framework uses logical pointer coordinates, button indices, key values, text strings, scroll deltas, resize dimensions, and frame delta. It does not inspect GLFW or Minecraft classes. Pointer hit testing and bubbling, focus changes, tab traversal, and component handling live in core. The JNI adapter currently receives GLFW-compatible numeric key/button values from Maple Client and maps common key values to core `Key` variants at the edge. Another host/version must preserve this wire mapping or translate its native codes before calling the bridge; raw `Key::Other` values are opaque to shared components.
+The host adapter translates native input into the neutral `UiEvent` types. The framework uses logical pointer coordinates, button indices, key values, text strings, scroll deltas, resize dimensions, and frame delta. It does not inspect GLFW or Minecraft classes. Pointer hit testing and bubbling, per-button pointer capture, focus changes, paint-order tab traversal, and component handling live in core. Pointer-up is delivered to the component that handled the matching pointer-down, so a drag release outside a control still clears its pressed/dragging state. The JNI adapter currently receives GLFW-compatible numeric key/button values from Maple Client and maps common key values to core `Key` variants at the edge. Another host/version must preserve this wire mapping or translate its native codes before calling the bridge; raw `Key::Other` values are opaque to shared components.
+
+## Layout and component sizing
+
+The tree uses logical GUI coordinates and computes stack positions from intrinsic measurements and `LayoutItem` constraints. Weighted fill children honor minimum and maximum values; space left by a child that reached its maximum is redistributed among remaining fill children. Stretch alignment fills the cross axis within the child's limits. Layout is invalidated by tree/spec changes, resize, theme changes, and text-measurer changes, so repeated paint-side layout calls can return without remeasuring. Application-owned intrinsic size changes can call `invalidate_layout()`. Fill redistribution scans existing layout storage without temporary allocation lists. Theme metrics include compact, standard, and large control heights, button padding/minimum widths, icon extents, list row heights, and option row heights. Component variants consume these tokens, while parent constraints remain authoritative for final geometry.
 
 ## Rendering contract and JNI command stream
 
@@ -104,4 +108,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Themes and production migration
 
-Theme values are supplied through `UiContext`. Default is Maple Graphite with Maple orange `#E25303`; Forest is optional. Components use theme tokens rather than owning brand literals. The Rust showcase remains a test/demo screen. No production Maple screen has been migrated, and `MapleComponentKit` remains the production fallback.
+Theme values are supplied through `UiContext`. Default is Maple Graphite with Maple orange `#E25303`; Forest is optional. Components use theme tokens rather than owning brand literals. The dashboard is the first production screen migrated and falls back to its existing Java UI if the optional Rust library cannot load. `MapleComponentKit` remains the production fallback for the rest of Maple's screens while migrations are verified incrementally.

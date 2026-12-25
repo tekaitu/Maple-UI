@@ -1,6 +1,6 @@
 //! Optional JNI edge. Rust owns reusable state/layout; Minecraft owns native text and drawing.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicI64, Ordering},
@@ -9,17 +9,17 @@ use std::{
 };
 
 use jni::{
-    objects::{GlobalRef, JClass, JFloatArray, JObject, JString, JValue},
+    objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue},
     sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE},
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
-    Button, Checkbox, Container, ContextMenu, Dialog, Dropdown, IconButton, Panel, ScrollList,
-    SearchField, SelectionRow, Slider, Switch, Tabs, Tooltip,
+    ActionCard, Button, Checkbox, Container, ContextMenu, Dialog, Dropdown, IconButton, InfoRow,
+    Panel, ScrollList, SearchField, SelectionRow, Slider, StatusLabel, Switch, Tabs, Tooltip,
 };
 use maple_ui_core::{
-    Align, Component, ComponentId, ContainerLayout, Dimension, FontMetrics, Key, LayoutItem,
-    Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
+    Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
+    LayoutItem, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -38,6 +38,9 @@ const CONTEXT_MENU: ComponentId = ComponentId(19);
 const TOOLTIP_TRIGGER: ComponentId = ComponentId(20);
 const TOOLTIP: ComponentId = ComponentId(21);
 const DIALOG_BUTTON: ComponentId = ComponentId(23);
+const COMPACT_BUTTON: ComponentId = ComponentId(26);
+const STANDARD_BUTTON: ComponentId = ComponentId(27);
+const LARGE_BUTTON: ComponentId = ComponentId(28);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -124,6 +127,18 @@ struct Session {
     commands: CommandBuffer,
     dialog: Dialog,
     seen_dialog_activation: u32,
+    actions: Vec<(ComponentId, i32)>,
+    seen_actions: HashMap<ComponentId, u32>,
+    pending_actions: VecDeque<i32>,
+}
+
+struct DashboardData {
+    in_world: bool,
+    account: String,
+    enabled_modules: u32,
+    module_total: u32,
+    unread: i32,
+    featured: Vec<(String, String)>,
 }
 
 impl Session {
@@ -309,7 +324,31 @@ impl Session {
             },
         );
 
-        for id in [2, 7, 10, 13, 18, 22] {
+        Self::add_row(&mut tree, 25, 40.0);
+        for (id, label, size) in [
+            (COMPACT_BUTTON, "Compact", ComponentSize::Compact),
+            (STANDARD_BUTTON, "Standard", ComponentSize::Standard),
+            (LARGE_BUTTON, "Large", ComponentSize::Large),
+        ] {
+            tree.add(
+                Some(ComponentId(25)),
+                Box::new(
+                    Button::new(id, label)
+                        .with_style(maple_ui_components::ButtonStyle::Subtle)
+                        .with_size(size),
+                ),
+            )
+            .unwrap();
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        for id in [2, 7, 10, 13, 18, 22, 25] {
             tree.set_container_layout(
                 ComponentId(id),
                 ContainerLayout::row(7.0).align(Align::Center),
@@ -318,7 +357,11 @@ impl Session {
                 ComponentId(id),
                 LayoutItem {
                     width: Dimension::Fill(1.0),
-                    height: Dimension::Fixed(if id == 10 { 34.0 } else { 30.0 }),
+                    height: Dimension::Fixed(match id {
+                        10 => 34.0,
+                        25 => 40.0,
+                        _ => 30.0,
+                    }),
                     ..LayoutItem::default()
                 },
             );
@@ -335,6 +378,313 @@ impl Session {
             commands: CommandBuffer::new(),
             dialog,
             seen_dialog_activation: 0,
+            actions: Vec::new(),
+            seen_actions: HashMap::new(),
+            pending_actions: VecDeque::new(),
+        }
+    }
+
+    fn dashboard(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+        data: DashboardData,
+    ) -> Self {
+        let DashboardData {
+            in_world,
+            account,
+            enabled_modules,
+            module_total,
+            unread,
+            featured,
+        } = data;
+        const ROOT: ComponentId = ComponentId(100);
+        const HERO: ComponentId = ComponentId(101);
+        const HERO_COPY: ComponentId = ComponentId(102);
+        const HERO_ACTION: ComponentId = ComponentId(103);
+        const BODY: ComponentId = ComponentId(104);
+        const MAIN: ComponentId = ComponentId(105);
+        const QUICK: ComponentId = ComponentId(106);
+        const SIDE: ComponentId = ComponentId(120);
+
+        let split = width >= 440.0 && height >= 155.0;
+        let hero_height = if height >= 205.0 { 66.0 } else { 52.0 };
+        let side_width = if split {
+            (width / 4.0).clamp(138.0, 190.0)
+        } else {
+            0.0
+        };
+        let main_width = (width - if split { side_width + 8.0 } else { 0.0 }).max(0.0);
+        let two_columns = main_width >= 240.0;
+
+        let mut tree = UiTree::new(width, height, scale);
+        if let Some(text_measurer) = text_measurer {
+            tree.set_text_measurer(text_measurer);
+        }
+        tree.set_theme(Theme::maple_graphite());
+        tree.add(None, Box::new(Container::new(ROOT))).unwrap();
+        tree.set_container_layout(ROOT, ContainerLayout::column(8.0));
+        tree.add(
+            Some(ROOT),
+            Box::new(Panel::new(
+                HERO,
+                if in_world {
+                    "HUD EDITOR"
+                } else {
+                    "MULTIPLAYER"
+                },
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(HERO, LayoutItem::fixed(width, hero_height));
+        tree.set_container_layout(
+            HERO,
+            ContainerLayout::row(8.0)
+                .padded(Padding {
+                    left: 12.0,
+                    top: 28.0,
+                    right: 12.0,
+                    bottom: 6.0,
+                })
+                .align(Align::Center),
+        );
+        tree.add(
+            Some(HERO),
+            Box::new(StatusLabel::new(
+                HERO_COPY,
+                if in_world {
+                    "Arrange your on-screen widgets."
+                } else {
+                    "Explore your saved and featured servers."
+                },
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            HERO_COPY,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(18.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.add(
+            Some(HERO),
+            Box::new(Button::new(
+                HERO_ACTION,
+                if in_world {
+                    "Edit HUD"
+                } else {
+                    "Browse servers"
+                },
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(HERO_ACTION, LayoutItem::fixed(104.0, 28.0));
+
+        tree.add(Some(ROOT), Box::new(Container::new(BODY)))
+            .unwrap();
+        tree.set_layout_item(
+            BODY,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_container_layout(BODY, ContainerLayout::row(8.0).clipped(true));
+        tree.add(Some(BODY), Box::new(Container::new(MAIN)))
+            .unwrap();
+        tree.set_layout_item(
+            MAIN,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_container_layout(
+            MAIN,
+            ContainerLayout::column(6.0).clipped(true).scrollable(true),
+        );
+        tree.add(Some(MAIN), Box::new(Panel::new(QUICK, "QUICK ACCESS")))
+            .unwrap();
+        let card_height = if two_columns && main_width < 290.0 {
+            36.0
+        } else if two_columns {
+            48.0
+        } else {
+            40.0
+        };
+        let row_count = if two_columns { 2 } else { 4 };
+        tree.set_layout_item(
+            QUICK,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(
+                    36.0 + row_count as f32 * card_height + (row_count - 1) as f32 * 6.0,
+                ),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_container_layout(
+            QUICK,
+            ContainerLayout::column(6.0).padded(Padding {
+                left: 8.0,
+                top: 28.0,
+                right: 8.0,
+                bottom: 8.0,
+            }),
+        );
+        let labels = [
+            ("Settings", "Modules & keys", 8_u32, 2_i32),
+            ("Wardrobe", "Manage cosmetics", 2, 3),
+            ("Friends", "Friends and chat", 7, 4),
+            ("Edit HUD", "Arrange widgets", 27, 5),
+        ];
+        let mut actions = vec![(HERO_ACTION, 1)];
+        let mut seen_actions = HashMap::new();
+        for row in 0..row_count {
+            let row_id = ComponentId(107 + row as u64);
+            tree.add(Some(QUICK), Box::new(Container::new(row_id)))
+                .unwrap();
+            tree.set_layout_item(
+                row_id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(card_height),
+                    ..LayoutItem::default()
+                },
+            );
+            tree.set_container_layout(row_id, ContainerLayout::row(6.0).align(Align::Stretch));
+            let items_per_row = if two_columns { 2 } else { 1 };
+            for column in 0..items_per_row {
+                let index = row * items_per_row + column;
+                let (title, description, icon, action) = labels[index];
+                let id = ComponentId(110 + index as u64);
+                tree.add(
+                    Some(row_id),
+                    Box::new(ActionCard::new(id, icon, title, description)),
+                )
+                .unwrap();
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        height: Dimension::Fixed(card_height),
+                        ..LayoutItem::default()
+                    },
+                );
+                actions.push((id, action));
+                seen_actions.insert(id, 0);
+            }
+        }
+
+        let featured_panel_height = 38.0 + featured.len().min(2) as f32 * 34.0;
+        let minimum_quick_height =
+            36.0 + row_count as f32 * card_height + (row_count - 1) as f32 * 6.0;
+        let available_main_height = (height - hero_height - 8.0).max(0.0);
+        if !in_world
+            && !featured.is_empty()
+            && height >= 205.0
+            && available_main_height >= minimum_quick_height + 6.0 + featured_panel_height
+        {
+            let panel = ComponentId(114);
+            tree.add(Some(MAIN), Box::new(Panel::new(panel, "FEATURED SERVERS")))
+                .unwrap();
+            tree.set_layout_item(
+                panel,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(featured_panel_height),
+                    ..LayoutItem::default()
+                },
+            );
+            tree.set_container_layout(
+                panel,
+                ContainerLayout::column(4.0).padded(Padding {
+                    left: 8.0,
+                    top: 27.0,
+                    right: 8.0,
+                    bottom: 7.0,
+                }),
+            );
+            for (index, (name, detail)) in featured.into_iter().take(2).enumerate() {
+                let id = ComponentId(115 + index as u64);
+                tree.add(Some(panel), Box::new(ActionCard::new(id, 22, name, detail)))
+                    .unwrap();
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        height: Dimension::Fixed(34.0),
+                        ..LayoutItem::default()
+                    },
+                );
+                actions.push((id, 6 + index as i32));
+                seen_actions.insert(id, 0);
+            }
+        }
+
+        if split {
+            tree.add(Some(BODY), Box::new(Panel::new(SIDE, "SESSION")))
+                .unwrap();
+            tree.set_layout_item(
+                SIDE,
+                LayoutItem {
+                    width: Dimension::Fixed(side_width),
+                    height: Dimension::Fill(1.0),
+                    ..LayoutItem::default()
+                },
+            );
+            tree.set_container_layout(
+                SIDE,
+                ContainerLayout::column(7.0)
+                    .padded(Padding {
+                        left: 10.0,
+                        top: 31.0,
+                        right: 10.0,
+                        bottom: 8.0,
+                    })
+                    .clipped(true),
+            );
+            let mut rows = vec![
+                ("Minecraft", "1.21.11 · Fabric".to_owned()),
+                (
+                    "Modules",
+                    format!("{enabled_modules} of {module_total} enabled"),
+                ),
+                ("Maple account", account),
+            ];
+            if unread >= 0 {
+                rows.push(("Conversations", format!("{unread} unread")));
+            }
+            for (index, (label, value)) in rows.into_iter().enumerate() {
+                let id = ComponentId(121 + index as u64);
+                tree.add(Some(SIDE), Box::new(InfoRow::new(id, label, value)))
+                    .unwrap();
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        height: Dimension::Fixed(30.0),
+                        ..LayoutItem::default()
+                    },
+                );
+            }
+        }
+        tree.layout();
+        let mut dialog = Dialog::new(ComponentId(199), "Maple", "");
+        dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        Self {
+            tree,
+            commands: CommandBuffer::new(),
+            dialog,
+            seen_dialog_activation: 0,
+            actions,
+            seen_actions,
+            pending_actions: VecDeque::new(),
         }
     }
 
@@ -413,7 +763,7 @@ impl Session {
             self.dialog.handle_event(event, self.tree.context());
             return true;
         }
-        self.tree.dispatch(if pressed {
+        let handled = self.tree.dispatch(if pressed {
             UiEvent::PointerDown {
                 position: Point::new(x, y),
                 button,
@@ -423,7 +773,9 @@ impl Session {
                 position: Point::new(x, y),
                 button,
             }
-        })
+        });
+        self.collect_actions();
+        handled
     }
     fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> bool {
         self.tree.dispatch(UiEvent::Scroll {
@@ -459,11 +811,13 @@ impl Session {
             );
             return handled || pressed;
         }
-        self.tree.dispatch(if pressed {
+        let handled = self.tree.dispatch(if pressed {
             UiEvent::KeyDown { key, shift }
         } else {
             UiEvent::KeyUp { key }
-        })
+        });
+        self.collect_actions();
+        handled
     }
     fn text(&mut self, text: String) -> bool {
         if self.dialog.is_open() {
@@ -478,6 +832,28 @@ impl Session {
         self.tree
             .component::<Button>(BUTTON)
             .map_or(0, Button::activation_count)
+    }
+
+    fn collect_actions(&mut self) {
+        for (id, action) in &self.actions {
+            let current = self.tree.component::<Button>(*id).map_or_else(
+                || {
+                    self.tree
+                        .component::<ActionCard>(*id)
+                        .map_or(0, ActionCard::activation_count)
+                },
+                Button::activation_count,
+            );
+            let previous = self.seen_actions.entry(*id).or_insert(0);
+            if current > *previous {
+                self.pending_actions.push_back(*action);
+                *previous = current;
+            }
+        }
+    }
+
+    fn poll_action(&mut self) -> i32 {
+        self.pending_actions.pop_front().unwrap_or(-1)
     }
 }
 
@@ -521,6 +897,68 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     .ok()
     .flatten()
     .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreateDashboard(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+    in_world: jboolean,
+    account: JString<'_>,
+    enabled_modules: jint,
+    module_total: jint,
+    unread: jint,
+    featured: JObjectArray<'_>,
+    text_measurer: JObject<'_>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let vm = env.get_java_vm().ok()?;
+        let callback = env.new_global_ref(text_measurer).ok()?;
+        let account: String = env.get_string(&account).ok()?.into();
+        let values = java_strings(&mut env, &featured);
+        let featured = values
+            .chunks_exact(2)
+            .map(|row| (row[0].clone(), row[1].clone()))
+            .collect();
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        sessions().lock().ok()?.insert(
+            id,
+            Session::dashboard(
+                width as f32,
+                height as f32,
+                scale,
+                Some(Arc::new(JniTextMeasurer { vm, callback })),
+                DashboardData {
+                    in_world: in_world == JNI_TRUE,
+                    account,
+                    enabled_modules: enabled_modules.max(0) as u32,
+                    module_total: module_total.max(0) as u32,
+                    unread,
+                    featured,
+                },
+            ),
+        );
+        Some(id)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+fn java_strings(env: &mut JNIEnv<'_>, values: &JObjectArray<'_>) -> Vec<String> {
+    let Ok(length) = env.get_array_length(values) else {
+        return Vec::new();
+    };
+    (0..length)
+        .filter_map(|index| {
+            let object = env.get_object_array_element(values, index).ok()?;
+            let value = JString::from(object);
+            env.get_string(&value).ok().map(Into::into)
+        })
+        .collect()
 }
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeDestroy(
@@ -719,6 +1157,15 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         .min(jint::MAX as u32) as jint
 }
 
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativePollAction(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jint {
+    with_session(id, Session::poll_action).unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +1186,30 @@ mod tests {
             .component::<ContextMenu>(CONTEXT_MENU)
             .is_some());
         assert!(session.tree.component::<Tooltip>(TOOLTIP).is_some());
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(COMPACT_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Compact
+        );
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(STANDARD_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Standard
+        );
+        assert_eq!(
+            session
+                .tree
+                .component::<Button>(LARGE_BUTTON)
+                .unwrap()
+                .size(),
+            ComponentSize::Large
+        );
         assert!(session.render(0.0, 0.0).len() > 100);
         let dropdown = session
             .tree
@@ -796,5 +1267,56 @@ mod tests {
         session.mouse(button.x + 4.0, button.y + 4.0, 0, true);
         session.mouse(button.x + 4.0, button.y + 4.0, 0, false);
         assert_eq!(session.activations(), 1);
+    }
+
+    #[test]
+    fn production_dashboard_uses_live_tree_components_and_routes_navigation_actions() {
+        let mut session = Session::dashboard(
+            620.0,
+            240.0,
+            2.0,
+            None,
+            DashboardData {
+                in_world: false,
+                account: "A Maple player".into(),
+                enabled_modules: 7,
+                module_total: 12,
+                unread: 2,
+                featured: vec![("Featured world".into(), "Survival".into())],
+            },
+        );
+        assert!(session.tree.component::<Panel>(ComponentId(101)).is_some());
+        assert!(session
+            .tree
+            .component::<ActionCard>(ComponentId(110))
+            .is_some());
+        assert!(session
+            .tree
+            .component::<InfoRow>(ComponentId(121))
+            .is_some());
+        assert!(session.render(0.0, 0.0).len() > 100);
+
+        let hero = session
+            .tree
+            .component::<Button>(ComponentId(103))
+            .unwrap()
+            .bounds();
+        let point = Point::new(hero.x + hero.width / 2.0, hero.y + hero.height / 2.0);
+        assert!(session.mouse(point.x, point.y, 0, true));
+        assert!(session.mouse(point.x, point.y, 0, false));
+        assert_eq!(session.poll_action(), 1);
+
+        let settings = session
+            .tree
+            .component::<ActionCard>(ComponentId(110))
+            .unwrap()
+            .bounds();
+        let point = Point::new(
+            settings.x + settings.width / 2.0,
+            settings.y + settings.height / 2.0,
+        );
+        assert!(session.mouse(point.x, point.y, 0, true));
+        assert!(session.mouse(point.x, point.y, 0, false));
+        assert_eq!(session.poll_action(), 2);
     }
 }

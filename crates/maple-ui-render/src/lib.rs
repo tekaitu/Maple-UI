@@ -11,6 +11,11 @@ pub enum DrawCommand {
         fill: Color,
         border: Color,
     },
+    Icon {
+        id: u32,
+        rect: Rect,
+        color: Color,
+    },
     Text {
         value: String,
         x: f32,
@@ -63,6 +68,12 @@ impl CommandBuffer {
                     put_f32(&mut out, *radius);
                     put_u32(&mut out, fill.0);
                     put_u32(&mut out, border.0);
+                }
+                DrawCommand::Icon { id, rect, color } => {
+                    out.push(6);
+                    put_u32(&mut out, *id);
+                    put_rect(&mut out, *rect);
+                    put_u32(&mut out, color.0);
                 }
                 DrawCommand::Text {
                     value,
@@ -132,6 +143,10 @@ impl Painter for CommandBuffer {
                 border,
             });
         }
+    }
+
+    fn icon(&mut self, id: u32, rect: Rect, color: Color) {
+        self.commands.push(DrawCommand::Icon { id, rect, color });
     }
 
     fn text(
