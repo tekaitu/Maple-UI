@@ -1,6 +1,8 @@
-use crate::{Point, Size, Theme};
+use std::{fmt, sync::Arc};
 
-#[derive(Clone, Debug)]
+use crate::{ApproximateTextMeasurer, FontMetrics, Point, Size, TextMeasurer, TextStyle, Theme};
+
+#[derive(Clone)]
 pub struct UiContext {
     viewport: Size,
     scale_factor: f32,
@@ -8,6 +10,21 @@ pub struct UiContext {
     focused: Option<crate::ComponentId>,
     time_seconds: f32,
     theme: Theme,
+    text_measurer: Arc<dyn TextMeasurer>,
+}
+
+impl fmt::Debug for UiContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UiContext")
+            .field("viewport", &self.viewport)
+            .field("scale_factor", &self.scale_factor)
+            .field("pointer", &self.pointer)
+            .field("focused", &self.focused)
+            .field("time_seconds", &self.time_seconds)
+            .field("theme", &self.theme)
+            .finish_non_exhaustive()
+    }
 }
 
 impl UiContext {
@@ -19,6 +36,7 @@ impl UiContext {
             focused: None,
             time_seconds: 0.0,
             theme: Theme::default(),
+            text_measurer: Arc::new(ApproximateTextMeasurer),
         }
     }
 
@@ -42,6 +60,14 @@ impl UiContext {
     }
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+    }
+    /// Installs host font metrics used by component measurement and text layout.
+    pub fn set_text_measurer(&mut self, text_measurer: Arc<dyn TextMeasurer>) {
+        self.text_measurer = text_measurer;
+    }
+    /// Measures text through the active host provider.
+    pub fn measure_text(&self, text: &str, style: TextStyle) -> FontMetrics {
+        self.text_measurer.measure(text, style)
     }
 
     pub(crate) fn resize(&mut self, width: f32, height: f32, scale_factor: f32) {

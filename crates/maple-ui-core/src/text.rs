@@ -48,23 +48,25 @@ impl TextStyle {
     }
 }
 
+/// Host-provided glyph and line metrics for one string and style.
+/// `advance` is horizontal layout width; `line_height` is the host font's line box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FontMetrics {
     pub advance: f32,
     pub line_height: f32,
 }
 
-/// Platform hook for text measurement. Minecraft adapters can use their `Font` metrics;
-/// headless consumers can use the deterministic approximation.
-pub trait TextMeasurer {
-    fn measure(&self, text: &str, style: TextStyle) -> f32;
+/// Platform-neutral contract for measuring styled text with host font metrics.
+pub trait TextMeasurer: Send + Sync {
+    fn measure(&self, text: &str, style: TextStyle) -> FontMetrics;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ApproximateTextMeasurer;
 impl TextMeasurer for ApproximateTextMeasurer {
-    fn measure(&self, text: &str, style: TextStyle) -> f32 {
-        text.chars()
+    fn measure(&self, text: &str, style: TextStyle) -> FontMetrics {
+        let advance = text
+            .chars()
             .map(|ch| {
                 let factor = if ch.is_ascii_whitespace() {
                     0.34
@@ -77,7 +79,11 @@ impl TextMeasurer for ApproximateTextMeasurer {
                 };
                 style.font_size.max(1.0) * factor
             })
-            .sum()
+            .sum();
+        FontMetrics {
+            advance,
+            line_height: style.line_height.max(style.font_size.max(1.0)),
+        }
     }
 }
 
@@ -105,7 +111,7 @@ pub fn layout_text(
         } else {
             format!("{line} {word}")
         };
-        if measurer.measure(&candidate, style) <= max_width {
+        if measurer.measure(&candidate, style).advance <= max_width {
             line = candidate;
             continue;
         }
@@ -114,7 +120,7 @@ pub fn layout_text(
         }
         for ch in word.chars() {
             let candidate = format!("{line}{ch}");
-            if !line.is_empty() && measurer.measure(&candidate, style) > max_width {
+            if !line.is_empty() && measurer.measure(&candidate, style).advance > max_width {
                 lines.push(std::mem::take(&mut line));
             }
             line.push(ch);
@@ -125,9 +131,12 @@ pub fn layout_text(
     }
     let width = lines
         .iter()
-        .map(|line| measurer.measure(line, style))
+        .map(|line| measurer.measure(line, style).advance)
         .fold(0.0, f32::max);
-    let line_height = style.line_height.max(style.font_size.max(1.0));
+    let line_height = measurer
+        .measure(lines.first().map_or("", String::as_str), style)
+        .line_height
+        .max(1.0);
     TextLayout {
         height: line_height * lines.len() as f32,
         lines,
@@ -139,6 +148,18 @@ pub fn layout_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct HostFont;
+
+    impl TextMeasurer for HostFont {
+        fn measure(&self, text: &str, _: TextStyle) -> FontMetrics {
+            FontMetrics {
+                advance: text.chars().count() as f32 * 13.0,
+                line_height: 17.0,
+            }
+        }
+    }
+
     #[test]
     fn wraps_words_and_unicode_without_splitting_utf8() {
         let layout = layout_text(
@@ -153,5 +174,14 @@ mod tests {
             .iter()
             .all(|line| line.is_char_boundary(line.len())));
         assert!(layout.width <= 26.0 || layout.lines.iter().any(|line| line.chars().count() == 1));
+    }
+
+    #[test]
+    fn wrapped_layout_uses_host_advance_and_line_height() {
+        let layout = layout_text("one two", 50.0, TextStyle::body(), &HostFont);
+        assert_eq!(layout.lines, ["one", "two"]);
+        assert_eq!(layout.width, 39.0);
+        assert_eq!(layout.line_height, 17.0);
+        assert_eq!(layout.height, 34.0);
     }
 }

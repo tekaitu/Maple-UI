@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    ApproximateTextMeasurer, Color, Component, ComponentId, Easing, FontWeight, Key, Painter,
-    Point, Rect, Size, TextAlign, TextMeasurer, TextStyle, Transition, UiContext, UiEvent,
+    Color, Component, ComponentId, Easing, FontWeight, Key, Painter, Point, Rect, Size, TextAlign,
+    TextStyle, Transition, UiContext, UiEvent,
 };
 
 fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: bool) -> Color {
@@ -96,7 +96,7 @@ impl Component for Container {
     }
 }
 
-/// Editable single-line field with UTF-8-safe cursor movement and Minecraft-friendly clipping.
+/// Editable single-line field with UTF-8-safe cursor movement and host clipping.
 pub struct TextField {
     id: ComponentId,
     bounds: Rect,
@@ -281,7 +281,9 @@ impl Component for TextField {
         }
         let left = self.bounds.x + 8.0 + icon_width;
         let available = (self.bounds.width - 16.0 - icon_width).max(0.0);
-        let prefix_width = ApproximateTextMeasurer.measure(self.prefix(), TextStyle::body());
+        let prefix_width = context
+            .measure_text(self.prefix(), TextStyle::body())
+            .advance;
         let scroll_x = if prefix_width > available {
             prefix_width - available + 2.0
         } else {
@@ -1516,7 +1518,7 @@ impl Component for Tooltip {
             return;
         }
         let theme = context.theme();
-        let width = ApproximateTextMeasurer.measure(&self.text, TextStyle::small()) + 14.0;
+        let width = context.measure_text(&self.text, TextStyle::small()).advance + 14.0;
         let rect = Rect::new(
             self.bounds.x + 4.0,
             self.bounds.y - 24.0,

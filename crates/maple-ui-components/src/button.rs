@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    ApproximateTextMeasurer, Color, Component, ComponentId, Easing, FontWeight, Painter, Rect,
-    Size, TextAlign, TextMeasurer, TextStyle, Transition, UiContext, UiEvent,
+    Color, Component, ComponentId, Easing, FontWeight, Painter, Rect, Size, TextAlign, TextStyle,
+    Transition, UiContext, UiEvent,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,8 +122,11 @@ impl Component for Button {
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
     }
-    fn measure(&self, _: Size, _: &UiContext) -> Size {
-        let width = ApproximateTextMeasurer.measure(self.visible_label(), TextStyle::body()) + 24.0;
+    fn measure(&self, _: Size, context: &UiContext) -> Size {
+        let width = context
+            .measure_text(self.visible_label(), TextStyle::body())
+            .advance
+            + 24.0;
         Size::new(width.max(68.0), 28.0)
     }
     fn focusable(&self) -> bool {
@@ -332,5 +335,25 @@ mod tests {
         button.set_selected(true);
         assert!(button.state().selected);
         assert!(!button.state().focused);
+    }
+
+    #[test]
+    fn intrinsic_button_measurement_uses_the_host_text_provider() {
+        struct FixedMetrics;
+        impl maple_ui_core::TextMeasurer for FixedMetrics {
+            fn measure(&self, _: &str, style: TextStyle) -> maple_ui_core::FontMetrics {
+                maple_ui_core::FontMetrics {
+                    advance: 120.0,
+                    line_height: style.line_height,
+                }
+            }
+        }
+        let mut context = UiContext::new(400.0, 200.0, 1.0);
+        context.set_text_measurer(std::sync::Arc::new(FixedMetrics));
+        let button = Button::new(ComponentId(11), "Host sized");
+        assert_eq!(
+            button.measure(Size::new(400.0, 200.0), &context).width,
+            144.0
+        );
     }
 }
