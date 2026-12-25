@@ -1,6 +1,5 @@
 # Maple-UI
-
-Independent Rust UI framework for Maple Client.
+Independent Rust UI framework for Maple Client
 
 Maple UI is an independent Rust workspace for reusable, backend-neutral interface state and rendering commands. Its first milestone is a small, working UI tree with Maple-styled panels and an interactive button, rendered in Minecraft 1.21.11 through the game's `GuiGraphics` API.
 
