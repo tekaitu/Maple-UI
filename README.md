@@ -42,8 +42,8 @@ The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts.
 - `UiTree` owns component lifecycle, measurement/layout, nested hit testing, focus traversal, event bubbling, scroll clipping, and overlay paint order.
 - `ContainerLayout` supports horizontal/vertical stacks, padding, gap, alignment, justification, clipping, and scroll. `LayoutItem` supports content, fixed, weighted fill, percent, min/max constraints, and per-child alignment.
 - `UiContext` supplies the logical viewport, GUI scale factor, pointer/focus state, theme, and monotonic frame time.
-- `Painter` is the backend contract. Its primitives are rounded rectangles, text, clipping, and pop; it is not coupled to a graphics API.
-- Components include panels, buttons and icon buttons, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
+- `Painter` is the backend contract. Its primitives are rounded rectangles, host-atlas glyphs, text, clipping, and pop; it is not coupled to a graphics API.
+- Components include panels, buttons and icon buttons, action cards, information rows, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
 - Text has style, alignment, weight, clipping, and an injectable `TextMeasurer` contract. Hosts can provide real metrics; standalone use has a deterministic approximate fallback. `layout_text` supplies UTF-8-safe word wrapping.
 - `Transition` supplies deterministic easing for component state and overlays. Themes include Maple Graphite by default and Forest as an optional palette.
 
@@ -60,7 +60,9 @@ cargo build --manifest-path ..\Maple-UI\Cargo.toml -p maple-ui-ffi --release
 .\gradlew.bat runClientGameTest -PmapleUiNativeFile=..\Maple-UI\target\release\maple_ui_ffi.dll
 ```
 
-The showcase exercises nested layouts, controls, scrolling, keyboard focus, Unicode text input, popovers, dialog input, and logical resizing. Set `MAPLE_RUST_UI_CAPTURE=1` to run the focused showcase captures. World GameTests are controlled by `-Dmaple.worldTests=true` in the Minecraft test JVM. The showcase screen itself is test-only.
+The showcase exercises nested layouts, controls, scrolling, keyboard focus, Unicode text input, popovers, dialog input, and logical resizing. Set `MAPLE_RUST_UI_CAPTURE=1` to run the focused showcase captures. `MAPLE_DASHBOARD_CAPTURE=1` captures Maple's production dashboard at GUI scales 1–4 and verifies keyboard/mouse navigation through the Rust tree. World GameTests are controlled by `-Dmaple.worldTests=true` in the Minecraft test JVM. The showcase screen itself is test-only.
+
+The production `MapleDashboardScreen` now uses Maple-UI for its hero action, quick-access cards, featured partner rows, session summary, responsive layout, component interactions, and navigation action queue. Minecraft continues to own the shared Maple chrome, background, fonts, input translation, and draw-command rendering. If the optional library is unavailable, that screen returns to its previous Java implementation; all other production screens continue using `MapleComponentKit`.
 
 ## Minecraft screenshot proof
 
@@ -86,8 +88,8 @@ The final Phase 3 Windows Minecraft GameTest sampled 530 Rust showcase frames at
 - Verified platform in this development session: Windows x86_64. Linux and macOS need completed platform CI/runtime jobs before support is claimed.
 - `maple-ui-core::ApproximateTextMeasurer` remains the deterministic headless default. Minecraft 1.21.11 now supplies actual host width and line-height metrics to Rust sizing. The provider is called synchronously by UI work and must remain on the host UI thread if its font backend is thread-affine.
 - Text inputs are single-line. Word wrapping is available as a core text-layout helper, but multi-line editing and caret/selection rendering are not part of the current controls.
-- The command protocol currently includes rounded rectangles, legacy and styled text, and clip push/pop. Gradients, textures, blur, and model previews are not implemented in this phase.
-- The framework showcase is isolated from shipped Maple screens; production migration is intentionally deferred.
+- The command protocol includes rounded rectangles, Maple atlas glyphs, legacy and styled text, and clip push/pop. Gradients, blur, and model previews are not implemented in this phase.
+- The dashboard is the first production migration. Other screens remain on the Java implementation pending their own complete migration and verification.
 
 See [Architecture](docs/ARCHITECTURE.md) for crate boundaries, JNI details, the compatibility matrix, and steps for adding another version adapter.
 
