@@ -1,0 +1,12 @@
+[package]
+name = "maple-ui-components"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[dependencies]
+maple-ui-core.workspace = true
+
+[dev-dependencies]
+maple-ui-render.workspace = true

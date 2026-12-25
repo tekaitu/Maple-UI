@@ -1,0 +1,181 @@
+//! Backend-replaceable rendering commands and compact transport encoding.
+//! The Minecraft adapter consumes this command stream; no graphics API is linked here.
+
+use maple_ui_core::{Color, Painter, Rect, TextAlign, TextSize};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawCommand {
+    RoundedRect {
+        rect: Rect,
+        radius: f32,
+        fill: Color,
+        border: Color,
+    },
+    Text {
+        value: String,
+        x: f32,
+        y: f32,
+        color: Color,
+        align: TextAlign,
+        size: TextSize,
+    },
+    PushClip(Rect),
+    PopClip,
+}
+
+#[derive(Default)]
+pub struct CommandBuffer {
+    commands: Vec<DrawCommand>,
+}
+
+impl CommandBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn clear(&mut self) {
+        self.commands.clear();
+    }
+    pub fn commands(&self) -> &[DrawCommand] {
+        &self.commands
+    }
+
+    /// Encodes commands as little-endian primitives for a low-allocation JNI boundary.
+    /// Each frame is length-prefixed and validated by the Java adapter before drawing.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + self.commands.len() * 32);
+        put_u32(&mut out, self.commands.len() as u32);
+        for command in &self.commands {
+            match command {
+                DrawCommand::RoundedRect {
+                    rect,
+                    radius,
+                    fill,
+                    border,
+                } => {
+                    out.push(1);
+                    put_rect(&mut out, *rect);
+                    put_f32(&mut out, *radius);
+                    put_u32(&mut out, fill.0);
+                    put_u32(&mut out, border.0);
+                }
+                DrawCommand::Text {
+                    value,
+                    x,
+                    y,
+                    color,
+                    align,
+                    size,
+                } => {
+                    out.push(2);
+                    put_f32(&mut out, *x);
+                    put_f32(&mut out, *y);
+                    put_u32(&mut out, color.0);
+                    out.push(match align {
+                        TextAlign::Left => 0,
+                        TextAlign::Center => 1,
+                        TextAlign::Right => 2,
+                    });
+                    out.push(match size {
+                        TextSize::Small => 0,
+                        TextSize::Body => 1,
+                        TextSize::Heading => 2,
+                    });
+                    let bytes = value.as_bytes();
+                    put_u32(&mut out, bytes.len() as u32);
+                    out.extend_from_slice(bytes);
+                }
+                DrawCommand::PushClip(rect) => {
+                    out.push(3);
+                    put_rect(&mut out, *rect);
+                }
+                DrawCommand::PopClip => out.push(4),
+            }
+        }
+        out
+    }
+}
+
+impl Painter for CommandBuffer {
+    fn rounded_rect(&mut self, rect: Rect, radius: f32, fill: Color, border: Color) {
+        if !rect.is_empty() {
+            self.commands.push(DrawCommand::RoundedRect {
+                rect,
+                radius: radius.max(0.0),
+                fill,
+                border,
+            });
+        }
+    }
+
+    fn text(
+        &mut self,
+        value: &str,
+        x: f32,
+        y: f32,
+        color: Color,
+        align: TextAlign,
+        size: TextSize,
+    ) {
+        if !value.is_empty() {
+            self.commands.push(DrawCommand::Text {
+                value: value.to_owned(),
+                x,
+                y,
+                color,
+                align,
+                size,
+            });
+        }
+    }
+
+    fn push_clip(&mut self, rect: Rect) {
+        self.commands.push(DrawCommand::PushClip(rect));
+    }
+    fn pop_clip(&mut self) {
+        self.commands.push(DrawCommand::PopClip);
+    }
+}
+
+fn put_rect(out: &mut Vec<u8>, rect: Rect) {
+    put_f32(out, rect.x);
+    put_f32(out, rect.y);
+    put_f32(out, rect.width);
+    put_f32(out, rect.height);
+}
+
+fn put_f32(out: &mut Vec<u8>, value: f32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_encoding_is_stable_little_endian_and_includes_text() {
+        let mut commands = CommandBuffer::new();
+        commands.rounded_rect(
+            Rect::new(1.0, 2.0, 3.0, 4.0),
+            5.0,
+            Color(0xFFE25303),
+            Color(0),
+        );
+        commands.text(
+            "Maple",
+            6.0,
+            7.0,
+            Color(0xFFFFFFFF),
+            TextAlign::Center,
+            TextSize::Body,
+        );
+        let encoded = commands.encode();
+        assert_eq!(&encoded[0..4], &2_u32.to_le_bytes());
+        assert_eq!(encoded[4], 1);
+        assert_eq!(&encoded[5..9], &1.0_f32.to_le_bytes());
+        assert_eq!(encoded[33], 2);
+        assert!(encoded.windows(5).any(|window| window == b"Maple"));
+    }
+}

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/maple-ui-core",
+    "crates/maple-ui-render",
+    "crates/maple-ui-components",
+    "crates/maple-ui-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license-file = "LICENSE"
+
+[workspace.dependencies]
+maple-ui-core = { path = "crates/maple-ui-core" }
+maple-ui-render = { path = "crates/maple-ui-render" }
+maple-ui-components = { path = "crates/maple-ui-components" }
+jni = "0.21.1"

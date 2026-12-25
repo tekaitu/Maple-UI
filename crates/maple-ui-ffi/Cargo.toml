@@ -1,0 +1,16 @@
+[package]
+name = "maple-ui-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+[lib]
+name = "maple_ui_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+maple-ui-core.workspace = true
+maple-ui-render.workspace = true
+maple-ui-components.workspace = true
+jni.workspace = true
