@@ -1,15 +1,23 @@
 use std::{any::Any, collections::HashMap};
 
-use crate::{Component, ComponentId, ComponentLifecycle, Key, Painter, Point, UiContext, UiEvent};
+use crate::{
+    Align, Component, ComponentId, ComponentLifecycle, ContainerLayout, Dimension, Justify, Key,
+    LayoutItem, Painter, Point, Rect, Size, UiContext, UiEvent,
+};
 
 struct Node {
     component: Box<dyn Component>,
     parent: Option<ComponentId>,
     children: Vec<ComponentId>,
+    container: Option<ContainerLayout>,
+    clip_bounds: Rect,
+    item: LayoutItem,
+    scroll_offset: f32,
+    content_extent: f32,
+    scroll_max: f32,
 }
 
-/// Owned component tree with deterministic paint order, reverse-order hit testing,
-/// bubbling to parents, and a single roving keyboard focus target.
+/// Owned component tree with layout, lifecycle, clipping, event bubbling and keyboard focus.
 pub struct UiTree {
     nodes: Vec<Node>,
     indices: HashMap<ComponentId, usize>,
@@ -30,13 +38,48 @@ impl UiTree {
     pub fn context(&self) -> &UiContext {
         &self.context
     }
+    pub fn set_theme(&mut self, theme: crate::Theme) {
+        self.context.set_theme(theme);
+    }
 
-    pub fn set_bounds(&mut self, id: ComponentId, bounds: crate::Rect) -> bool {
+    pub fn set_bounds(&mut self, id: ComponentId, bounds: Rect) -> bool {
         let Some(index) = self.node_index(id) else {
             return false;
         };
         self.nodes[index].component.set_bounds(bounds);
         true
+    }
+
+    /// Assigns a stack layout to a component's children. Call `layout` after changing specs.
+    pub fn set_container_layout(&mut self, id: ComponentId, layout: ContainerLayout) -> bool {
+        let Some(index) = self.node_index(id) else {
+            return false;
+        };
+        self.nodes[index].container = Some(layout);
+        true
+    }
+
+    /// Assigns sizing constraints to one child in its parent's stack.
+    pub fn set_layout_item(&mut self, id: ComponentId, item: LayoutItem) -> bool {
+        let Some(index) = self.node_index(id) else {
+            return false;
+        };
+        self.nodes[index].item = item;
+        true
+    }
+
+    pub fn scroll_offset(&self, id: ComponentId) -> Option<f32> {
+        self.node(id).map(|node| node.scroll_offset)
+    }
+
+    /// Measures and positions nested containers in logical Minecraft GUI coordinates.
+    pub fn layout(&mut self) {
+        let viewport = self.context.viewport();
+        for root in self.roots.clone() {
+            if self.node(root).is_some_and(|node| node.container.is_some()) {
+                self.layout_node(root, Rect::new(0.0, 0.0, viewport.width, viewport.height));
+            }
+        }
     }
 
     pub fn add(
@@ -62,6 +105,12 @@ impl UiTree {
             component,
             parent,
             children: Vec::new(),
+            container: None,
+            clip_bounds: Rect::default(),
+            item: LayoutItem::default(),
+            scroll_offset: 0.0,
+            content_extent: 0.0,
+            scroll_max: 0.0,
         });
         Ok(())
     }
@@ -89,7 +138,7 @@ impl UiTree {
             self.roots.retain(|root| *root != id);
         }
         if self.context.focused() == Some(id) {
-            self.context.set_focus(None);
+            self.change_focus(None);
         }
         let mut component = node.component;
         component.lifecycle(ComponentLifecycle::Unmounted);
@@ -97,8 +146,7 @@ impl UiTree {
     }
 
     pub fn component<T: Any>(&self, id: ComponentId) -> Option<&T> {
-        self.node_index(id)
-            .and_then(|index| self.nodes[index].component.as_any().downcast_ref())
+        self.node(id)?.component.as_any().downcast_ref()
     }
 
     pub fn dispatch(&mut self, event: UiEvent) -> bool {
@@ -109,11 +157,20 @@ impl UiTree {
                 scale_factor,
             } => {
                 self.context.resize(width, height, scale_factor);
-                self.broadcast(event)
+                self.layout();
+                self.broadcast(UiEvent::Resize {
+                    width,
+                    height,
+                    scale_factor,
+                })
+            }
+            UiEvent::Frame { delta_seconds } => {
+                self.context.advance(delta_seconds);
+                self.broadcast(UiEvent::Frame { delta_seconds })
             }
             UiEvent::PointerMoved { position } => {
                 self.context.move_pointer(position);
-                self.broadcast(event)
+                self.broadcast(UiEvent::PointerMoved { position })
             }
             UiEvent::PointerDown { position, button } => {
                 self.context.move_pointer(position);
@@ -123,28 +180,194 @@ impl UiTree {
                         self.node(*id)
                             .is_some_and(|node| node.component.focusable())
                     });
-                    self.context.set_focus(focus);
+                    self.change_focus(focus);
                 }
-                target.is_some_and(|id| self.dispatch_bubble(id, event))
+                target.is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::PointerDown { position, button })
+                })
             }
-            UiEvent::PointerUp { position, .. } => {
+            UiEvent::PointerUp { position, button } => {
                 self.context.move_pointer(position);
-                self.broadcast(event)
+                self.broadcast(UiEvent::PointerUp { position, button })
+            }
+            UiEvent::Scroll {
+                position,
+                delta_x,
+                delta_y,
+            } => {
+                self.context.move_pointer(position);
+                let target = self.hit_target(position);
+                let handled = target.is_some_and(|id| {
+                    self.dispatch_bubble(
+                        id,
+                        UiEvent::Scroll {
+                            position,
+                            delta_x,
+                            delta_y,
+                        },
+                    )
+                });
+                if handled {
+                    true
+                } else {
+                    target.is_some_and(|id| self.scroll_ancestor(id, delta_y))
+                }
             }
             UiEvent::KeyDown {
                 key: Key::Tab,
                 shift,
             } => self.move_focus(shift),
-            UiEvent::KeyDown { .. } | UiEvent::KeyUp { .. } => self
+            UiEvent::KeyDown { key, shift } => self
                 .context
                 .focused()
-                .is_some_and(|id| self.dispatch_bubble(id, event)),
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::KeyDown { key, shift })),
+            UiEvent::KeyUp { key } => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::KeyUp { key })),
+            UiEvent::TextInput { text } => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::TextInput { text })),
+            UiEvent::FocusChanged { .. } => false,
         }
     }
 
     pub fn paint(&self, painter: &mut dyn Painter) {
         for root in &self.roots {
             self.paint_node(*root, painter);
+        }
+        for root in &self.roots {
+            self.paint_overlays(*root, painter);
+        }
+    }
+
+    fn layout_node(&mut self, id: ComponentId, bounds: Rect) {
+        let Some(index) = self.node_index(id) else {
+            return;
+        };
+        self.nodes[index].component.set_bounds(bounds);
+        let Some(layout) = self.nodes[index].container else {
+            return;
+        };
+        let children = self.nodes[index].children.clone();
+        let pad = layout.padding;
+        let inner = Rect::new(
+            bounds.x + pad.left,
+            bounds.y + pad.top,
+            (bounds.width - pad.horizontal()).max(0.0),
+            (bounds.height - pad.vertical()).max(0.0),
+        );
+        self.nodes[index].clip_bounds = inner;
+        let main_available = axis_main(layout.axis, inner.width, inner.height);
+        let cross_available = axis_cross(layout.axis, inner.width, inner.height);
+        let gap = layout.gap.max(0.0);
+        let mut sizes = Vec::with_capacity(children.len());
+        let mut fixed_total = 0.0;
+        let mut fill_total = 0.0;
+        for child in &children {
+            let child_index = self.node_index(*child).unwrap();
+            let measured = self.nodes[child_index]
+                .component
+                .measure(Size::new(inner.width, inner.height), &self.context);
+            let item = self.nodes[child_index].item;
+            let dim = if layout.axis == crate::Axis::Horizontal {
+                item.width
+            } else {
+                item.height
+            };
+            let base = match dim {
+                Dimension::Fill(weight) => {
+                    fill_total += weight.max(0.0);
+                    0.0
+                }
+                other => resolve_dimension(
+                    other,
+                    axis_main(layout.axis, measured.width, measured.height),
+                    main_available,
+                ),
+            };
+            let base = constrain(
+                base,
+                axis_main(layout.axis, item.min.width, item.min.height),
+                axis_main(layout.axis, item.max.width, item.max.height),
+            );
+            fixed_total += base;
+            sizes.push((base, measured, item));
+        }
+        let gaps_total = gap * children.len().saturating_sub(1) as f32;
+        let remaining = (main_available - fixed_total - gaps_total).max(0.0);
+        for (size, _, item) in &mut sizes {
+            let dim = if layout.axis == crate::Axis::Horizontal {
+                item.width
+            } else {
+                item.height
+            };
+            if let Dimension::Fill(weight) = dim {
+                *size = constrain(
+                    remaining * weight.max(0.0) / fill_total.max(f32::EPSILON),
+                    axis_main(layout.axis, item.min.width, item.min.height),
+                    axis_main(layout.axis, item.max.width, item.max.height),
+                );
+            }
+        }
+        let content_main = sizes.iter().map(|(size, _, _)| *size).sum::<f32>() + gaps_total;
+        let max_scroll = (content_main - main_available).max(0.0);
+        let scroll = if layout.scrollable {
+            self.nodes[index].scroll_offset.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        self.nodes[index].scroll_offset = scroll;
+        self.nodes[index].content_extent = content_main;
+        self.nodes[index].scroll_max = max_scroll;
+        let free = (main_available - content_main).max(0.0);
+        let (mut cursor, extra_gap) = if layout.scrollable {
+            (0.0, 0.0)
+        } else {
+            match layout.justify {
+                Justify::Start => (0.0, 0.0),
+                Justify::Center => (free / 2.0, 0.0),
+                Justify::End => (free, 0.0),
+                Justify::SpaceBetween if children.len() > 1 => {
+                    (0.0, free / (children.len() - 1) as f32)
+                }
+                Justify::SpaceEvenly => (
+                    free / (children.len() + 1) as f32,
+                    free / (children.len() + 1) as f32,
+                ),
+                _ => (0.0, 0.0),
+            }
+        };
+        cursor -= scroll;
+        for (child, (main, measured, item)) in children.iter().zip(sizes) {
+            let align = item.align.unwrap_or(layout.align);
+            let measured_cross = axis_cross(layout.axis, measured.width, measured.height);
+            let cross_min = axis_cross(layout.axis, item.min.width, item.min.height);
+            let cross_max = axis_cross(layout.axis, item.max.width, item.max.height);
+            let cross_dim = if layout.axis == crate::Axis::Horizontal {
+                item.height
+            } else {
+                item.width
+            };
+            let cross = match cross_dim {
+                Dimension::Fill(_) if align == Align::Stretch => cross_available,
+                Dimension::Fill(_) => measured_cross.min(cross_available),
+                other => resolve_dimension(other, measured_cross, cross_available),
+            };
+            let cross = constrain(cross, cross_min, cross_max);
+            let cross_pos = match align {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => (cross_available - cross) / 2.0,
+                Align::End => cross_available - cross,
+            };
+            let child_bounds = if layout.axis == crate::Axis::Horizontal {
+                Rect::new(inner.x + cursor, inner.y + cross_pos, main, cross)
+            } else {
+                Rect::new(inner.x + cross_pos, inner.y + cursor, cross, main)
+            };
+            self.layout_node(*child, child_bounds);
+            cursor += main + gap + extra_gap;
         }
     }
 
@@ -156,7 +379,7 @@ impl UiTree {
             .map(|node| node.component.id())
             .collect();
         if focusable.is_empty() {
-            self.context.set_focus(None);
+            self.change_focus(None);
             return false;
         }
         let current = self
@@ -170,27 +393,41 @@ impl UiTree {
             (None, true) => focusable.len() - 1,
             (None, false) => 0,
         };
-        self.context.set_focus(Some(focusable[next]));
+        self.change_focus(Some(focusable[next]));
         true
     }
 
-    fn broadcast(&mut self, event: UiEvent) -> bool {
-        let mut handled = false;
-        for node in &mut self.nodes {
-            handled |= node.component.handle_event(event, &self.context);
+    fn change_focus(&mut self, next: Option<ComponentId>) {
+        let previous = self.context.focused();
+        if previous == next {
+            return;
         }
-        handled
+        self.context.set_focus(next);
+        if let Some(id) = previous {
+            self.dispatch_bubble(id, UiEvent::FocusChanged { focused: false });
+        }
+        if let Some(id) = next {
+            self.dispatch_bubble(id, UiEvent::FocusChanged { focused: true });
+        }
     }
 
-    fn dispatch_bubble(&mut self, mut id: ComponentId, event: UiEvent) -> bool {
+    fn scroll_ancestor(&mut self, mut id: ComponentId, delta: f32) -> bool {
         loop {
             let Some(index) = self.node_index(id) else {
                 return false;
             };
             if self.nodes[index]
-                .component
-                .handle_event(event, &self.context)
+                .container
+                .is_some_and(|layout| layout.scrollable)
             {
+                let bounds = self.nodes[index].component.bounds();
+                let max = self.nodes[index].scroll_max;
+                let next = (self.nodes[index].scroll_offset - delta * 18.0).clamp(0.0, max);
+                if (next - self.nodes[index].scroll_offset).abs() < f32::EPSILON {
+                    return false;
+                }
+                self.nodes[index].scroll_offset = next;
+                self.layout_node(id, bounds);
                 return true;
             }
             let Some(parent) = self.nodes[index].parent else {
@@ -200,31 +437,133 @@ impl UiTree {
         }
     }
 
+    fn broadcast(&mut self, event: UiEvent) -> bool {
+        let mut handled = false;
+        for node in &mut self.nodes {
+            handled |= node.component.handle_event(event.clone(), &self.context);
+        }
+        handled
+    }
+    fn dispatch_bubble(&mut self, mut id: ComponentId, event: UiEvent) -> bool {
+        loop {
+            let Some(index) = self.node_index(id) else {
+                return false;
+            };
+            if self.nodes[index]
+                .component
+                .handle_event(event.clone(), &self.context)
+            {
+                return true;
+            }
+            let Some(parent) = self.nodes[index].parent else {
+                return false;
+            };
+            id = parent;
+        }
+    }
     fn hit_target(&self, point: Point) -> Option<ComponentId> {
-        self.nodes
+        self.roots
             .iter()
             .rev()
-            .find(|node| node.component.bounds().contains(point))
-            .map(|node| node.component.id())
+            .find_map(|id| self.hit_overlay_node(*id, point))
+            .or_else(|| {
+                self.roots
+                    .iter()
+                    .rev()
+                    .find_map(|id| self.hit_node(*id, point))
+            })
     }
-
+    fn hit_overlay_node(&self, id: ComponentId, point: Point) -> Option<ComponentId> {
+        let node = self.node(id)?;
+        if node.container.is_some_and(|layout| layout.clip) && !node.clip_bounds.contains(point) {
+            return None;
+        }
+        // Child overlays paint after their parent's overlay; later siblings paint last.
+        for child in node.children.iter().rev() {
+            if let Some(hit) = self.hit_overlay_node(*child, point) {
+                return Some(hit);
+            }
+        }
+        (node.component.hit_test_visible() && node.component.hit_test_overlay(point)).then_some(id)
+    }
+    fn hit_node(&self, id: ComponentId, point: Point) -> Option<ComponentId> {
+        let node = self.node(id)?;
+        let bounds = node.component.bounds();
+        if node.container.is_some_and(|layout| layout.clip) && !node.clip_bounds.contains(point) {
+            return None;
+        }
+        for child in node.children.iter().rev() {
+            if let Some(hit) = self.hit_node(*child, point) {
+                return Some(hit);
+            }
+        }
+        (node.component.hit_test_visible() && bounds.contains(point)).then_some(id)
+    }
     fn paint_node(&self, id: ComponentId, painter: &mut dyn Painter) {
         let Some(node) = self.node(id) else {
             return;
         };
         node.component.paint(painter, &self.context);
+        let clip = node.container.is_some_and(|layout| layout.clip);
+        if clip {
+            painter.push_clip(node.clip_bounds);
+        }
         for child in &node.children {
             self.paint_node(*child, painter);
         }
+        if clip {
+            painter.pop_clip();
+        }
     }
 
+    fn paint_overlays(&self, id: ComponentId, painter: &mut dyn Painter) {
+        let Some(node) = self.node(id) else {
+            return;
+        };
+        let clip = node.container.is_some_and(|layout| layout.clip);
+        if clip {
+            painter.push_clip(node.clip_bounds);
+        }
+        node.component.paint_overlay(painter, &self.context);
+        for child in &node.children {
+            self.paint_overlays(*child, painter);
+        }
+        if clip {
+            painter.pop_clip();
+        }
+    }
     fn node_index(&self, id: ComponentId) -> Option<usize> {
         self.indices.get(&id).copied()
     }
-
     fn node(&self, id: ComponentId) -> Option<&Node> {
         self.node_index(id).map(|index| &self.nodes[index])
     }
+}
+
+fn axis_main(axis: crate::Axis, width: f32, height: f32) -> f32 {
+    if axis == crate::Axis::Horizontal {
+        width
+    } else {
+        height
+    }
+}
+fn axis_cross(axis: crate::Axis, width: f32, height: f32) -> f32 {
+    if axis == crate::Axis::Horizontal {
+        height
+    } else {
+        width
+    }
+}
+fn resolve_dimension(dimension: Dimension, intrinsic: f32, available: f32) -> f32 {
+    match dimension {
+        Dimension::Content => intrinsic,
+        Dimension::Fixed(value) => value.max(0.0),
+        Dimension::Fill(_) => intrinsic,
+        Dimension::Percent(value) => available * value.clamp(0.0, 1.0),
+    }
+}
+fn constrain(value: f32, min: f32, max: f32) -> f32 {
+    value.max(min.max(0.0)).min(max.max(min.max(0.0)))
 }
 
 impl Drop for UiTree {
@@ -238,15 +577,13 @@ impl Drop for UiTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Color, Rect, TextAlign, TextSize};
-
+    use crate::{Color, TextAlign, TextSize};
     struct Probe {
         id: ComponentId,
-        bounds: crate::Rect,
+        bounds: Rect,
         focusable: bool,
         hits: usize,
     }
-
     impl Component for Probe {
         fn id(&self) -> ComponentId {
             self.id
@@ -269,7 +606,6 @@ mod tests {
             self
         }
     }
-
     struct NoopPainter;
     impl Painter for NoopPainter {
         fn rounded_rect(&mut self, _: Rect, _: f32, _: Color, _: Color) {}
@@ -277,30 +613,33 @@ mod tests {
         fn push_clip(&mut self, _: Rect) {}
         fn pop_clip(&mut self) {}
     }
+    #[derive(Default)]
+    struct ClipPainter(Vec<Rect>);
+    impl Painter for ClipPainter {
+        fn rounded_rect(&mut self, _: Rect, _: f32, _: Color, _: Color) {}
+        fn text(&mut self, _: &str, _: f32, _: f32, _: Color, _: TextAlign, _: TextSize) {}
+        fn push_clip(&mut self, rect: Rect) {
+            self.0.push(rect);
+        }
+        fn pop_clip(&mut self) {}
+    }
+    fn probe(id: u64, focusable: bool) -> Probe {
+        Probe {
+            id: ComponentId(id),
+            bounds: Rect::default(),
+            focusable,
+            hits: 0,
+        }
+    }
 
     #[test]
     fn nested_tree_routes_mouse_and_roving_focus() {
         let mut tree = UiTree::new(200.0, 100.0, 2.0);
-        tree.add(
-            None,
-            Box::new(Probe {
-                id: ComponentId(1),
-                bounds: Rect::new(0.0, 0.0, 200.0, 100.0),
-                focusable: false,
-                hits: 0,
-            }),
-        )
-        .unwrap();
-        tree.add(
-            Some(ComponentId(1)),
-            Box::new(Probe {
-                id: ComponentId(2),
-                bounds: Rect::new(40.0, 30.0, 80.0, 32.0),
-                focusable: true,
-                hits: 0,
-            }),
-        )
-        .unwrap();
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(2, true)))
+            .unwrap();
+        tree.set_bounds(ComponentId(1), Rect::new(0.0, 0.0, 200.0, 100.0));
+        tree.set_bounds(ComponentId(2), Rect::new(40.0, 30.0, 80.0, 32.0));
         assert!(tree.dispatch(UiEvent::PointerDown {
             position: Point::new(50.0, 40.0),
             button: 0
@@ -315,5 +654,65 @@ mod tests {
         tree.paint(&mut painter);
         assert!(tree.remove(ComponentId(1)));
         assert_eq!(tree.context().focused(), None);
+    }
+
+    #[test]
+    fn flex_layout_distributes_space_and_resizes_in_logical_coordinates() {
+        let mut tree = UiTree::new(100.0, 50.0, 2.0);
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(2, false)))
+            .unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(3, false)))
+            .unwrap();
+        tree.set_container_layout(
+            ComponentId(1),
+            ContainerLayout::row(4.0).padded(crate::Padding::all(5.0)),
+        );
+        tree.set_layout_item(ComponentId(1), LayoutItem::fill());
+        tree.set_layout_item(ComponentId(2), LayoutItem::fill());
+        tree.set_layout_item(ComponentId(3), LayoutItem::fill());
+        tree.layout();
+        let left = tree.component::<Probe>(ComponentId(2)).unwrap().bounds;
+        let right = tree.component::<Probe>(ComponentId(3)).unwrap().bounds;
+        assert_eq!(left.x, 5.0);
+        assert_eq!(left.width, 43.0);
+        assert_eq!(right.x, 52.0);
+        tree.dispatch(UiEvent::Resize {
+            width: 200.0,
+            height: 50.0,
+            scale_factor: 4.0,
+        });
+        assert_eq!(
+            tree.component::<Probe>(ComponentId(2))
+                .unwrap()
+                .bounds
+                .width,
+            93.0
+        );
+    }
+
+    #[test]
+    fn clipped_container_uses_its_padded_content_viewport() {
+        let mut tree = UiTree::new(100.0, 50.0, 1.0);
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        tree.add(Some(ComponentId(1)), Box::new(probe(2, false)))
+            .unwrap();
+        tree.set_container_layout(
+            ComponentId(1),
+            ContainerLayout::column(0.0)
+                .padded(crate::Padding::xy(5.0, 10.0))
+                .clipped(true),
+        );
+        tree.set_layout_item(ComponentId(1), LayoutItem::fill());
+        tree.set_layout_item(ComponentId(2), LayoutItem::fixed(20.0, 60.0));
+        tree.layout();
+
+        let mut painter = ClipPainter::default();
+        tree.paint(&mut painter);
+        assert_eq!(painter.0, vec![Rect::new(5.0, 10.0, 90.0, 30.0); 2]);
+        assert!(!tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(10.0, 5.0),
+            button: 0,
+        }));
     }
 }

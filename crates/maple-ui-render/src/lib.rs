@@ -1,7 +1,7 @@
 //! Backend-replaceable rendering commands and compact transport encoding.
 //! The Minecraft adapter consumes this command stream; no graphics API is linked here.
 
-use maple_ui_core::{Color, Painter, Rect, TextAlign, TextSize};
+use maple_ui_core::{Color, FontWeight, Painter, Rect, TextAlign, TextSize, TextStyle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCommand {
@@ -18,6 +18,12 @@ pub enum DrawCommand {
         color: Color,
         align: TextAlign,
         size: TextSize,
+    },
+    StyledText {
+        value: String,
+        x: f32,
+        y: f32,
+        style: TextStyle,
     },
     PushClip(Rect),
     PopClip,
@@ -84,6 +90,27 @@ impl CommandBuffer {
                     put_u32(&mut out, bytes.len() as u32);
                     out.extend_from_slice(bytes);
                 }
+                DrawCommand::StyledText { value, x, y, style } => {
+                    out.push(5);
+                    put_f32(&mut out, *x);
+                    put_f32(&mut out, *y);
+                    put_u32(&mut out, style.color.0);
+                    put_f32(&mut out, style.font_size);
+                    put_f32(&mut out, style.line_height);
+                    out.push(match style.align {
+                        TextAlign::Left => 0,
+                        TextAlign::Center => 1,
+                        TextAlign::Right => 2,
+                    });
+                    out.push(match style.weight {
+                        FontWeight::Regular => 0,
+                        FontWeight::Medium => 1,
+                        FontWeight::Bold => 2,
+                    });
+                    let bytes = value.as_bytes();
+                    put_u32(&mut out, bytes.len() as u32);
+                    out.extend_from_slice(bytes);
+                }
                 DrawCommand::PushClip(rect) => {
                     out.push(3);
                     put_rect(&mut out, *rect);
@@ -124,6 +151,17 @@ impl Painter for CommandBuffer {
                 color,
                 align,
                 size,
+            });
+        }
+    }
+
+    fn styled_text(&mut self, value: &str, x: f32, y: f32, style: TextStyle) {
+        if !value.is_empty() {
+            self.commands.push(DrawCommand::StyledText {
+                value: value.to_owned(),
+                x,
+                y,
+                style,
             });
         }
     }

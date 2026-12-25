@@ -1,17 +1,16 @@
 # Maple-UI
-Independent Rust UI framework for Maple Client
 
-Maple UI is an independent Rust workspace for reusable, backend-neutral interface state and rendering commands. Its first milestone is a small, working UI tree with Maple-styled panels and an interactive button, rendered in Minecraft 1.21.11 through the game's `GuiGraphics` API.
+Maple-UI is a reusable Rust UI framework with a backend-neutral component tree and painter contract. The Maple Client integration runs it inside Minecraft 1.21.11: Rust owns layout, component state, focus, input routing, themes, and animations; the Java adapter maps drawing commands to Minecraft's `GuiGraphics` and `Font` APIs.
 
-The framework is intentionally small at this stage. Layout, text, input routing, and animation are modules and contracts inside the initial crates until real consumers justify separate crates. This repository does not replace or delete Maple Client's existing MapleComponentKit.
+This is an incremental framework foundation, not a replacement for Maple Client's production `MapleComponentKit`. The Minecraft showcase remains test-only until the APIs have more production consumers.
 
 ## Workspace
 
 ```text
-maple-ui-core          UI tree, lifecycle, context, geometry, input and painter contract
-maple-ui-render        backend-neutral draw commands and compact JNI transport encoding
-maple-ui-components    stateful Panel, Button and IconButton components
-maple-ui-ffi           optional JNI cdylib that owns UI sessions and exposes the Rust tree
+maple-ui-core          tree, lifecycle, layout, events, text contracts, themes, animation
+maple-ui-render        backend-neutral draw commands and JNI transport encoding
+maple-ui-components    reusable panels, buttons, inputs, selectors, lists, menus and dialogs
+maple-ui-ffi           optional JNI session owner and Minecraft showcase composition
 ```
 
 Dependency direction:
@@ -22,57 +21,72 @@ maple-ui-components ──► maple-ui-core ◄── maple-ui-render
           └──────────── maple-ui-ffi ────────────┘
 ```
 
-Core has no Minecraft, Fabric, JNI, windowing, or GPU dependency. `maple-ui-render` implements the core painting contract; components depend on that contract without depending on the render crate. The FFI crate composes core, renderer, and components behind the optional JNI edge.
+`maple-ui-core` has no Minecraft, Fabric, JNI, windowing, or graphics dependency. `maple-ui-components` and `maple-ui-render` both depend on the core contract and do not depend on each other. The optional FFI crate composes the tree, components, and command buffer. Details and the Java/Rust boundary are in [Architecture](docs/ARCHITECTURE.md).
 
-## Build and test
+## Build, lint and test
 
-Requires stable Rust 1.85 or newer and the platform linker for the active target.
+Stable Rust 1.85 or newer and the platform linker for the active target are required.
 
 ```powershell
 cargo fmt --all --check
-cargo test --workspace
-cargo build --workspace --release
-cargo run -p maple-ui-components --example button_states
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+cargo run -p maple-ui-components --example button_states --locked
 ```
 
-The CI workflow checks and builds the workspace on Windows, Linux, and macOS and publishes each native library as a workflow artifact. The Maple license in `LICENSE` is unchanged from Maple Client. JNI and its transitive crates remain external dependencies; see `THIRD_PARTY_NOTICES.md` and `Cargo.lock`.
+The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts. Platform support is only verified when those respective jobs complete. JNI dependencies and their notices are listed in `THIRD_PARTY_NOTICES.md`; the Maple license is unchanged.
+
+## Framework surface
+
+- `UiTree` owns component lifecycle, measurement/layout, nested hit testing, focus traversal, event bubbling, scroll clipping, and overlay paint order.
+- `ContainerLayout` supports horizontal/vertical stacks, padding, gap, alignment, justification, clipping, and scroll. `LayoutItem` supports content, fixed, weighted fill, percent, min/max constraints, and per-child alignment.
+- `UiContext` supplies the logical viewport, GUI scale factor, pointer/focus state, theme, and monotonic frame time.
+- `Painter` is the backend contract. Its primitives are rounded rectangles, text, clipping, and pop; it is not coupled to a graphics API.
+- Components include panels, buttons and icon buttons, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
+- Text has style, alignment, weight, clipping, and a measurement hook. `layout_text` supplies UTF-8-safe word wrapping.
+- `Transition` supplies deterministic easing for component state and overlays. Themes include Maple Graphite by default and Forest as an optional palette.
+
+See [Component and layout guide](docs/COMPONENTS.md) for usage and current capability boundaries.
 
 ## Minecraft integration
 
-The Java adapter belongs to Maple Client because it owns Minecraft lifecycle, input and drawing. It extracts an optional platform library from the classpath, sends logical GUI coordinates to JNI, and paints the returned command buffer with Minecraft's current `GuiGraphics`. Rust never calls OpenGL or Minecraft APIs.
+The Java adapter stays in Maple Client because it owns Minecraft lifecycle, input and drawing. It loads an optional platform library from the mod resources and sends Minecraft GUI coordinates through JNI. The adapter validates and consumes a length-prefixed, little-endian command stream. Rust does not call OpenGL or Minecraft APIs, and a missing native library leaves the ordinary client launch path available.
 
-Build the native library from this repository, then point Maple Client's resource-processing task at it:
+Build the native library and run the dedicated showcase GameTest from the Maple Client checkout:
 
 ```powershell
 cargo build --manifest-path ..\Maple-UI\Cargo.toml -p maple-ui-ffi --release
 .\gradlew.bat runClientGameTest -PmapleUiNativeFile=..\Maple-UI\target\release\maple_ui_ffi.dll
 ```
 
-The Gradle property accepts the native artifact for the current OS and places it at `natives/<os>-<arch>/` in the client resources. A normal client build still works when the optional library is absent; the test-only Rust demo screen reports that the native backend is unavailable. No Rust runtime is required on players' machines beyond the packaged shared library.
-
-The JNI surface is deliberately narrow: create/destroy a session, resize in Minecraft GUI units, send pointer and key events, read focus/activation state for verification, and request a compact draw-command byte array. Key codes use GLFW values for Tab, Enter, Space, and Escape. The first prototype demonstrates native keyboard roving focus, mouse click, enter/space activation, scale-aware relayout, and actual Minecraft rendering.
+The showcase exercises nested layouts, controls, scrolling, keyboard focus, Unicode text input, popovers, dialog input, and logical resizing. Set `MAPLE_RUST_UI_CAPTURE=1` to run the focused showcase captures. World GameTests are controlled by `-Dmaple.worldTests=true` in the Minecraft test JVM. The showcase screen itself is test-only.
 
 ## Minecraft screenshot proof
 
-These are real Minecraft 1.21.11 client GameTest captures from the optional Rust screen. The four viewport/GUI-scale combinations exercise both small and large logical canvases; the two interaction captures show the focused and activated states.
-
-![Maple UI native screen rendered at 1280×720, GUI scale 2](docs/screenshots/rust-ui-1280x720-gui2.png)
+The current captures under [screenshots](docs/screenshots/) come from the real Minecraft 1.21.11 client and the optional Rust screen. They include GUI scales 1–4, keyboard focus, mouse activation, text entry, dropdown, context menu, tooltip, modal, nested scrolling, and a compact scale-4 scroll state. Run the focused capture task to regenerate them; the committed images are evidence from the Windows development runtime, not a claim of cross-platform verification.
 
 | Viewport | GUI scale | Capture |
 | --- | ---: | --- |
-| 854×480 | 3 | [Small viewport](docs/screenshots/rust-ui-854x480-gui3.png) |
-| 1280×720 | 1 | [Large logical canvas](docs/screenshots/rust-ui-1280x720-gui1.png) |
-| 1280×720 | 2 | [Default capture](docs/screenshots/rust-ui-1280x720-gui2.png) |
-| 1920×1080 | 4 | [High GUI scale](docs/screenshots/rust-ui-1920x1080-gui4.png) |
-| 1280×720 | 2 | [Keyboard focus](docs/screenshots/rust-ui-keyboard-focus-1280x720-gui2.png) · [Mouse activation](docs/screenshots/rust-ui-mouse-activated-1280x720-gui2.png) |
+| 854×480 | 3 | [Compact viewport](docs/screenshots/components-854x480-gui3.png) |
+| 1280×720 | 1 | [Scale 1](docs/screenshots/components-1280x720-gui1.png) |
+| 1280×720 | 2 | [Default showcase](docs/screenshots/components-1280x720-gui2.png) |
+| 1920×1080 | 4 | [Scale 4](docs/screenshots/components-1920x1080-gui4.png) · [Scrolled](docs/screenshots/components-scrolled-gui4-1920x1080.png) |
+| 1280×720 | 2 | [Focus](docs/screenshots/components-keyboard-focus-gui2.png) · [Text entry](docs/screenshots/components-text-entry-gui2.png) · [Dropdown open](docs/screenshots/components-dropdown-gui2.png) · [Forest selected](docs/screenshots/components-dropdown-selected-gui2.png) |
+| 1280×720 | 2 | [Context menu](docs/screenshots/components-context-menu-gui2.png) · [Tooltip](docs/screenshots/components-tooltip-gui2.png) · [Dialog](docs/screenshots/components-dialog-gui2.png) · [Scrolled list](docs/screenshots/components-scrolled-list-gui2.png) |
 
-## Compatibility and scope
+## Runtime measurement
 
-- Initial verified target: Minecraft 1.21.11 with Java 21 and Fabric.
-- The renderer protocol is backend-neutral, but only the Minecraft `GuiGraphics` adapter is planned for the first integration.
-- The first component set is real and interactive but intentionally limited to surfaces and buttons. Dropdowns, fields, toggles, sliders, and larger layout/text/animation modules remain future implementation work.
-- JNI is an optional client integration, not a requirement of core or the ordinary Maple launch path.
+The final full Windows Minecraft GameTest sampled 599 frames at 1280×720, GUI scale 2. The Rust showcase recorded 0.421 ms average screen draw time, 0.561 ms p95, 0.695 ms p99, 0.900 ms max, and 229 Maple draw operations per frame. Existing Maple menu variants in that run measured 3.284 ms (`menu`), 3.184 ms (`menu-fps`), and 1.061 ms (`menu-profiles`) average. These are one host's CPU-side screen measurements, not a GPU benchmark or a cross-hardware performance claim.
+
+## Current boundaries
+
+- `maple-ui-core::ApproximateTextMeasurer` is the deterministic headless default. Minecraft paints text with its native `Font`; font-aware measurement is exposed as `TextMeasurer` but the current JNI adapter does not round-trip per-frame Minecraft font metrics into Rust layout.
+- Text inputs are single-line. Word wrapping is available as a core text-layout helper, but multi-line editing and caret/selection rendering are not part of the current controls.
+- The command protocol currently includes rounded rectangles, legacy and styled text, and clip push/pop. Gradients, textures, blur, and model previews are not implemented in this phase.
+- Rust is optional and only the current Windows development runtime is verified here. CI artifacts are required to verify other platforms.
+- The framework showcase is isolated from shipped Maple screens; production migration is intentionally deferred.
 
 ## License and attribution
 
-This project keeps Maple's existing `LICENSE` unchanged. No Polyfrost, OneConfig, PolyCompose, WalksyLib, Minecraft, or Fabric source or artwork is copied into this workspace. The component behavior and source here are Maple's implementation. Third-party dependency notices are listed in `THIRD_PARTY_NOTICES.md`.
+The existing Maple `LICENSE` is unchanged. No Polyfrost, OneConfig, PolyCompose, WalksyLib, Minecraft, or Fabric implementation or artwork is copied into this workspace. Component behavior here is Maple's implementation. External dependency notices are in `THIRD_PARTY_NOTICES.md`.

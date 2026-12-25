@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use crate::{Painter, Rect, UiContext, UiEvent};
+use crate::{Painter, Point, Rect, Size, UiContext, UiEvent};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ComponentId(pub u64);
@@ -17,11 +17,29 @@ pub trait Component: Any + Send {
     fn id(&self) -> ComponentId;
     fn bounds(&self) -> Rect;
     fn set_bounds(&mut self, bounds: Rect);
+    /// Intrinsic measurement under a finite available size. Layout constraints are applied by the parent.
+    fn measure(&self, available: Size, _context: &UiContext) -> Size {
+        let bounds = self.bounds();
+        Size::new(
+            bounds.width.min(available.width),
+            bounds.height.min(available.height),
+        )
+    }
     fn focusable(&self) -> bool {
+        false
+    }
+    fn hit_test_visible(&self) -> bool {
+        true
+    }
+    /// Returns whether a point belongs to this component's painted overlay surface.
+    /// Overlay hit targets are checked above regular siblings to match paint order.
+    fn hit_test_overlay(&self, _point: Point) -> bool {
         false
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool;
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext);
+    /// Paints popovers and other surfaces after regular component content.
+    fn paint_overlay(&self, _painter: &mut dyn Painter, _context: &UiContext) {}
     fn lifecycle(&mut self, _event: ComponentLifecycle) {}
     fn as_any(&self) -> &dyn Any;
 }
