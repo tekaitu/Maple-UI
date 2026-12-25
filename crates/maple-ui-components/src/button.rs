@@ -8,8 +8,11 @@ use maple_ui_core::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ButtonStyle {
     Primary,
+    Tonal,
     Subtle,
     Outline,
+    Text,
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -27,6 +30,8 @@ pub struct Button {
     bounds: Rect,
     label: String,
     visual_label: Option<String>,
+    leading_icon: Option<String>,
+    trailing_icon: Option<String>,
     status: String,
     disabled: bool,
     pressed: bool,
@@ -48,6 +53,8 @@ impl Button {
             bounds: Rect::default(),
             label: label.into(),
             visual_label: None,
+            leading_icon: None,
+            trailing_icon: None,
             status: String::new(),
             disabled: false,
             pressed: false,
@@ -68,6 +75,14 @@ impl Button {
     }
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;
+        self
+    }
+    pub fn with_leading_icon(mut self, icon: impl Into<String>) -> Self {
+        self.leading_icon = Some(icon.into());
+        self
+    }
+    pub fn with_trailing_icon(mut self, icon: impl Into<String>) -> Self {
+        self.trailing_icon = Some(icon.into());
         self
     }
     pub fn size(&self) -> ComponentSize {
@@ -133,10 +148,16 @@ impl Component for Button {
     }
     fn measure(&self, _: Size, context: &UiContext) -> Size {
         let theme = context.theme();
-        let width = context
+        let mut width = context
             .measure_text(self.visible_label(), TextStyle::body())
             .advance
             + theme.button_padding_for(self.size) * 2.0;
+        for icon in [&self.leading_icon, &self.trailing_icon]
+            .into_iter()
+            .flatten()
+        {
+            width += context.measure_text(icon, TextStyle::body()).advance + 6.0;
+        }
         Size::new(
             width.max(theme.button_min_width_for(self.size)),
             theme.control_height_for(self.size),
@@ -195,8 +216,11 @@ impl Component for Button {
         let focused = self.focus.value(context.time_seconds());
         let (base, hot, down) = match self.style {
             ButtonStyle::Primary => (colors.primary, colors.primary_hover, colors.primary_pressed),
-            ButtonStyle::Subtle => (colors.raised, colors.surface, colors.background),
+            ButtonStyle::Tonal => (colors.raised, colors.surface, colors.background),
+            ButtonStyle::Subtle => (Color::TRANSPARENT, colors.surface, colors.raised),
             ButtonStyle::Outline => (colors.surface, colors.raised, colors.background),
+            ButtonStyle::Text => (Color::TRANSPARENT, colors.raised, colors.surface),
+            ButtonStyle::Danger => (colors.danger, Color(0xFFF05E5E), Color(0xFFB92F38)),
         };
         let fill = if self.disabled {
             colors.disabled
@@ -210,7 +234,14 @@ impl Component for Button {
         } else {
             Color::TRANSPARENT
         };
-        painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
+        if self.style != ButtonStyle::Text
+            || self.state().hovered
+            || self.state().pressed
+            || focused > 0.01
+            || self.selected
+        {
+            painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
+        }
         let label_style = TextStyle::body()
             .with_color(if self.disabled {
                 colors.muted
@@ -223,18 +254,55 @@ impl Component for Button {
             } else {
                 FontWeight::Medium
             });
+        let icon_style = label_style.with_weight(FontWeight::Regular);
+        let label_width = context
+            .measure_text(self.visible_label(), label_style)
+            .advance;
+        let leading_width = self.leading_icon.as_deref().map_or(0.0, |icon| {
+            context.measure_text(icon, icon_style).advance + 6.0
+        });
+        let trailing_width = self.trailing_icon.as_deref().map_or(0.0, |icon| {
+            context.measure_text(icon, icon_style).advance + 6.0
+        });
+        let content_width = leading_width + label_width + trailing_width;
+        let content_left = self.bounds.x + (self.bounds.width - content_width) / 2.0;
+        let center_y = self.bounds.y + (self.bounds.height - label_style.line_height) / 2.0;
         painter.push_clip(Rect::new(
             self.bounds.x + 4.0,
             self.bounds.y,
             (self.bounds.width - 8.0).max(0.0),
             self.bounds.height,
         ));
+        let mut text_x = content_left;
+        if let Some(icon) = &self.leading_icon {
+            painter.styled_text(
+                icon,
+                text_x,
+                center_y,
+                icon_style.with_color(label_style.color),
+            );
+            text_x += leading_width;
+        }
         painter.styled_text(
             self.visible_label(),
-            self.bounds.x + self.bounds.width / 2.0,
-            self.bounds.y + (self.bounds.height - label_style.line_height) / 2.0,
-            label_style,
+            text_x,
+            center_y,
+            label_style.with_align(TextAlign::Left),
         );
+        text_x += label_width
+            + if self.trailing_icon.is_some() {
+                6.0
+            } else {
+                0.0
+            };
+        if let Some(icon) = &self.trailing_icon {
+            painter.styled_text(
+                icon,
+                text_x,
+                center_y,
+                icon_style.with_color(label_style.color),
+            );
+        }
         painter.pop_clip();
         if !self.status.is_empty() {
             painter.styled_text(
@@ -269,6 +337,22 @@ impl IconButton {
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.button = self.button.with_size(size);
         self
+    }
+    pub fn with_style(mut self, style: ButtonStyle) -> Self {
+        self.button = self.button.with_style(style);
+        self
+    }
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.button.set_disabled(disabled);
+    }
+    pub fn set_selected(&mut self, selected: bool) {
+        self.button.set_selected(selected);
+    }
+    pub fn state(&self) -> InteractionState {
+        self.button.state()
+    }
+    pub fn activation_count(&self) -> u32 {
+        self.button.activation_count()
     }
 }
 impl Component for IconButton {
@@ -365,6 +449,27 @@ mod tests {
     }
 
     #[test]
+    fn subtle_buttons_have_an_idle_surface_command_but_text_buttons_do_not() {
+        let context = UiContext::new(200.0, 80.0, 1.0);
+        let mut subtle = Button::new(ComponentId(10), "Subtle").with_style(ButtonStyle::Subtle);
+        subtle.set_bounds(Rect::new(8.0, 8.0, 100.0, 28.0));
+        let mut text = Button::new(ComponentId(11), "Text").with_style(ButtonStyle::Text);
+        text.set_bounds(Rect::new(8.0, 40.0, 100.0, 28.0));
+        let mut subtle_output = CommandBuffer::new();
+        let mut text_output = CommandBuffer::new();
+        subtle.paint(&mut subtle_output, &context);
+        text.paint(&mut text_output, &context);
+        assert!(matches!(
+            subtle_output.commands().first(),
+            Some(maple_ui_render::DrawCommand::RoundedRect { fill, .. }) if *fill == Color::TRANSPARENT
+        ));
+        assert!(!text_output
+            .commands()
+            .iter()
+            .any(|command| matches!(command, maple_ui_render::DrawCommand::RoundedRect { .. })));
+    }
+
+    #[test]
     fn named_sizes_change_intrinsic_geometry_without_changing_interaction() {
         let context = UiContext::new(400.0, 200.0, 1.0);
         let compact = Button::new(ComponentId(12), "Play").with_size(ComponentSize::Compact);
@@ -405,5 +510,24 @@ mod tests {
             button.measure(Size::new(400.0, 200.0), &context).width,
             144.0
         );
+    }
+
+    #[test]
+    fn icon_slots_affect_intrinsic_width_and_icon_buttons_expose_state() {
+        let context = UiContext::new(400.0, 200.0, 1.0);
+        let plain = Button::new(ComponentId(18), "Play");
+        let decorated = Button::new(ComponentId(19), "Play")
+            .with_leading_icon("▶")
+            .with_trailing_icon("↗");
+        assert!(
+            decorated.measure(Size::INFINITY, &context).width
+                > plain.measure(Size::INFINITY, &context).width
+        );
+        let mut icon = IconButton::new(ComponentId(20), "★", "Favorite");
+        icon.set_selected(true);
+        assert!(icon.state().selected);
+        icon.set_disabled(true);
+        assert!(icon.state().disabled);
+        assert_eq!(icon.activation_count(), 0);
     }
 }

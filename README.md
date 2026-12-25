@@ -32,8 +32,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --release --locked
+cargo bench -p maple-ui-components --bench ui_hot_paths --locked
 cargo run -p maple-ui-components --example button_states --locked
 ```
+
+The benchmark workloads and latest single-host results are in [Microbenchmarks](docs/BENCHMARKS.md). They measure layout, routed input, component state updates, painter command generation and transport encoding; the reported timings are baselines, not cross-platform or historical improvement claims.
 
 The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts. Platform support is only verified when those respective jobs complete. JNI dependencies and their notices are listed in `THIRD_PARTY_NOTICES.md`; the Maple license is unchanged.
 
@@ -44,7 +47,7 @@ The existing GitHub Actions workflow builds Windows, Linux, and macOS artifacts.
 - `ComponentSize::{Compact, Standard, Large}` and shared theme metrics provide reusable control heights, button dimensions, icon-button extents, list rows, and menu rows. Buttons, fields, toggles, sliders, dropdowns, tabs, lists, and selection rows consume these tokens.
 - `UiContext` supplies the logical viewport, GUI scale factor, pointer/focus state, theme, and monotonic frame time.
 - `Painter` is the backend contract. Its primitives are rounded rectangles, host-atlas glyphs, text, clipping, and pop; it is not coupled to a graphics API.
-- Components include panels, buttons and icon buttons, action cards, information rows, text/search fields, checkboxes, switches, sliders, dropdowns, tabs, selection rows, scroll lists, context menus, tooltips, dialogs, and status labels.
+- Components include panels, button variants and icon buttons, action cards, information rows, text/search fields with selection and limits, checkboxes, switches, stepped sliders, dropdowns and searchable selectors, animated tabs, selection rows, scroll lists, context menus, delayed tooltips, action dialogs, HUD configuration rows, and status labels.
 - Text has style, alignment, weight, clipping, and an injectable `TextMeasurer` contract. Hosts can provide real metrics; standalone use has a deterministic approximate fallback. `layout_text` supplies UTF-8-safe word wrapping.
 - `Transition` supplies deterministic easing for component state and overlays. Themes include Maple Graphite by default and Forest as an optional palette.
 
@@ -61,7 +64,7 @@ cargo build --manifest-path ..\Maple-UI\Cargo.toml -p maple-ui-ffi --release
 .\gradlew.bat runClientGameTest -PmapleUiNativeFile=..\Maple-UI\target\release\maple_ui_ffi.dll
 ```
 
-The showcase exercises nested layouts, controls, scrolling, keyboard focus, Unicode text input, popovers, dialog input, and logical resizing. Set `MAPLE_RUST_UI_CAPTURE=1` to run the focused showcase captures. `MAPLE_DASHBOARD_CAPTURE=1` captures Maple's production dashboard at GUI scales 1–4 and verifies keyboard/mouse navigation through the Rust tree. World GameTests are controlled by `-Dmaple.worldTests=true` in the Minecraft test JVM. The showcase screen itself is test-only.
+The component showcase uses the real component types and exercises nested layouts, button variants and sizes, icon sizes, text field sizes/selection, toggles, stepped sliders, regular and searchable selectors, tabs, lists, context menus, tooltips, action dialogs and HUD configuration rows. It also exercises keyboard focus, mouse states, Unicode text input, scrolling and logical resize. Set `MAPLE_RUST_UI_CAPTURE=1` to run the focused showcase captures. Fresh Minecraft 1.21.11 captures at GUI scales 1–4 and interactive states are documented in [the showcase gallery](docs/SHOWCASE.md). `MAPLE_DASHBOARD_CAPTURE=1` captures Maple's production dashboard at GUI scales 1–4 and verifies keyboard/mouse navigation through the Rust tree. World GameTests are controlled by `-Dmaple.worldTests=true` in the Minecraft test JVM. The showcase screen itself is test-only.
 
 The production `MapleDashboardScreen` now uses Maple-UI for its hero action, quick-access cards, featured partner rows, session summary, responsive layout, component interactions, and navigation action queue. Minecraft continues to own the shared Maple chrome, background, fonts, input translation, and draw-command rendering. If the optional library is unavailable, that screen returns to its previous Java implementation; all other production screens continue using `MapleComponentKit`.
 

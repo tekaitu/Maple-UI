@@ -9,4 +9,9 @@ license-file.workspace = true
 maple-ui-core.workspace = true
 
 [dev-dependencies]
+criterion = "0.5.1"
 maple-ui-render.workspace = true
+
+[[bench]]
+name = "ui_hot_paths"
+harness = false
