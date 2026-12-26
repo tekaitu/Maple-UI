@@ -1,6 +1,9 @@
 use std::{fmt, sync::Arc};
 
-use crate::{ApproximateTextMeasurer, FontMetrics, Point, Size, TextMeasurer, TextStyle, Theme};
+use crate::{
+    layout_text, ApproximateTextMeasurer, FontMetrics, Point, Size, TextLayout, TextMeasurer,
+    TextStyle, Theme,
+};
 
 #[derive(Clone)]
 pub struct UiContext {
@@ -68,6 +71,10 @@ impl UiContext {
     /// Measures text through the active host provider.
     pub fn measure_text(&self, text: &str, style: TextStyle) -> FontMetrics {
         self.text_measurer.measure(text, style)
+    }
+    /// Wraps text using the active host font metrics, so layout and drawing share the same font.
+    pub fn layout_text(&self, text: &str, max_width: f32, style: TextStyle) -> TextLayout {
+        layout_text(text, max_width, style, self.text_measurer.as_ref())
     }
 
     pub(crate) fn resize(&mut self, width: f32, height: f32, scale_factor: f32) {

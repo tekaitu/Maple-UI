@@ -11,6 +11,34 @@ pub enum ComponentLifecycle {
     Unmounted,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessibilityRole {
+    Generic,
+    Button,
+    TextField,
+    Checkbox,
+    Switch,
+    Slider,
+    Tab,
+    List,
+    Menu,
+    Dialog,
+    Tooltip,
+}
+
+/// Host-neutral semantics for screen readers and keyboard guidance.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessibilityNode {
+    pub id: ComponentId,
+    pub role: AccessibilityRole,
+    pub label: String,
+    pub value: Option<String>,
+    pub hint: Option<String>,
+    pub enabled: bool,
+    pub selected: bool,
+    pub expanded: bool,
+}
+
 /// A reusable element in the logical UI tree. Implementations own state and interaction,
 /// while painting goes through the backend-neutral `Painter` contract.
 pub trait Component: Any + Send {
@@ -40,6 +68,14 @@ pub trait Component: Any + Send {
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext);
     /// Paints popovers and other surfaces after regular component content.
     fn paint_overlay(&self, _painter: &mut dyn Painter, _context: &UiContext) {}
+    /// Returns selected text when this component is an editable text control.
+    fn selected_text(&self) -> Option<String> {
+        None
+    }
+    /// Returns semantic information when this component is user-facing.
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        None
+    }
     fn lifecycle(&mut self, _event: ComponentLifecycle) {}
     fn as_any(&self) -> &dyn Any;
 }

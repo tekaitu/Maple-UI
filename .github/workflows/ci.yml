@@ -28,6 +28,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: maple-ui-native-${{ runner.os }}-${{ runner.arch }}
-          path: target/release/maple_ui_ffi*
+          path: target/release/*maple_ui_ffi*
           if-no-files-found: error
           retention-days: 14

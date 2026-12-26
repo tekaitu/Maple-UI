@@ -13,12 +13,14 @@ mod theme;
 mod tree;
 
 pub use animation::{Easing, Transition};
-pub use component::{Component, ComponentId, ComponentLifecycle};
+pub use component::{
+    AccessibilityNode, AccessibilityRole, Component, ComponentId, ComponentLifecycle,
+};
 pub use context::UiContext;
 pub use geometry::{Point, Rect, Size};
-pub use input::{Key, UiEvent};
+pub use input::{Key, Modifiers, UiEvent};
 pub use layout::{Align, Axis, ContainerLayout, Dimension, Justify, LayoutItem, Padding};
-pub use paint::{Color, FontWeight, Painter, TextAlign, TextSize};
+pub use paint::{Color, FontWeight, GradientAxis, GradientStop, Painter, TextAlign, TextSize};
 pub use text::{
     layout_text, ApproximateTextMeasurer, FontMetrics, TextLayout, TextMeasurer, TextStyle,
 };

@@ -53,7 +53,7 @@ let close = IconButton::new(ComponentId(3), "×", "Close")
 
 | Component | Input and states | Notes |
 | --- | --- | --- |
-| `Panel` | surface/header paint | Container surface and title; tree owns child arrangement. |
+| `Panel` | surface/header paint | Container surface and title; tree owns child arrangement. Emits one low-elevation shadow before its surface. |
 | `Button` | pointer capture, Enter/Space, hover/press/focus/selected/disabled | Primary, tonal, subtle, outline, text and danger styles; leading/trailing glyph slots; compact, standard and large geometry. |
 | `IconButton` | same as button | Retains a separate action label and supports all button size/disabled/selected styles. Host accessibility narration is not wired yet. |
 | `TextField` / `SearchField` | pointer cursor placement, Unicode text, Shift+arrow selection, Home/End, backspace/delete | Single-line editing, optional character limit and UTF-8-safe selection ranges. Clipboard, IME composition and scroll-to-caret for a selection beyond the visible text remain future work. |
@@ -63,18 +63,18 @@ let close = IconButton::new(ComponentId(3), "×", "Close")
 | `SearchableDropdown` | text filter, click, arrows, Enter/Space, Escape, wheel, focus | Pre-normalized case-insensitive option search, five-row viewport and keyboard selection without allocating a filtered list during paint. |
 | `Tabs` | click, left/right, Home/End, focus, disabled | Segmented selection with a time-based animated indicator. |
 | `SelectionRow` | click, selected/hover/focus | Single selection target. |
-| `ScrollList` | click, pointer wheel via container, keyboard focus | List clips and scrolls its rows. A tree container can also scroll arbitrary nested content. |
-| `ContextMenu` | right-click, wheel, arrows, Enter, Escape | Scrollable six-row popup, selected/hovered states and animated open/close. |
+| `ScrollList` | click, pointer wheel via container, keyboard focus | List clips and scrolls its rows. Overflowing tree containers paint a track/thumb, reserve a content gutter, support thumb drag and track paging, and can reveal an offscreen control during Tab traversal. |
+| `ContextMenu` | right-click, wheel, arrows, Enter, Escape | Scrollable six-row popup, selected/hovered states and animated open/close with a shadow that fades with the popup. |
 | `Tooltip` | hover delay, fade in/out | Clamped to viewport and painted in the overlay pass; owner can be a container to bind lifecycle/hit target. Keyboard-focus-only tooltips are future work. |
-| `Dialog` | confirm/cancel click, Enter, Escape, outside-click cancel | Screen-centered dim overlay with responsive action buttons and explicit `DialogAction` result. Current showcase routes its modal outside the normal component tree. |
+| `Dialog` | confirm/cancel click, Tab/Shift+Tab, arrows, Enter/Space, Escape, outside-click cancel | Screen-centered dim overlay with host-measured wrapped copy, clipped long messages, stacked actions on narrow screens, animated action focus, a subtle divider gradient, and explicit `DialogAction` result. The host routes modal keyboard and pointer input ahead of its background tree. |
 | `HudWidgetRow` | select body, toggle enable, open settings, Space/Enter, disabled | Reusable HUD config row with animated enable switch and title/detail layout. Direct drag/resize/anchor editing belongs to a later HUD-editor component. |
 | `StatusLabel` | passive | Small text/status output. |
 
-Controls support keyboard focus through the shared tree. Tab order follows depth-first paint order and skips components fully outside an ancestor clip. Disabled controls opt out of focus and interaction. Selected and focused are separate states. Pointer-up returns to the component that handled the matching pointer-down, including after dragging outside its bounds.
+Controls support keyboard focus through the shared tree. Tab order follows depth-first paint order; clipped non-scroll content is skipped, while offscreen scroll descendants remain in the order and are brought into view. Disabled controls opt out of focus and interaction. Selected and focused are separate states. Pointer-up returns to the component that handled the matching pointer-down, including after dragging outside its bounds.
 
 ## Text, clipping, and animation
 
-`TextStyle` carries font size, line height, weight, color, and alignment. `layout_text` wraps words and splits overlong tokens only at UTF-8 character boundaries. The Minecraft renderer draws with the game's native font. Core layout currently uses a deterministic approximation unless a caller supplies another `TextMeasurer`.
+`TextStyle` carries font size, line height, weight, color, and alignment. `layout_text` wraps words and splits overlong tokens only at UTF-8 character boundaries. Core layout currently uses a deterministic approximation unless a caller supplies another `TextMeasurer`. Maple Client's 1.21.11 adapter uses its Inter regular resource for regular text and existing Inter semibold resources for medium/bold, and measures the same styled `Component` it later draws. The existing vanilla-font setting continues to select Minecraft's default font.
 
 Tree clips are pushed before children and popped after descendants. Popovers are painted in a second pass to remain above regular sibling content. `Transition` is based on `UiContext` frame time, so animation advances from the Minecraft screen's frame loop. Buttons, action cards, toggles, dropdowns, tabs, context menus, tooltips and dialogs use small host-driven transitions; there are no independent timer threads.
 
@@ -83,5 +83,5 @@ Tree clips are pushed before children and popped after descendants. Popovers are
 - Layout has horizontal/vertical stacks, nested containers, content/fixed/percent/weighted sizing, constraints, padding, alignment, spacing, clipping, and scroll. It does not yet provide a flex-wrap, grid, absolute/anchor, or intrinsic parent-to-child percentage solver.
 - Text measurement is a pluggable core contract. The Maple Client 1.21.11 adapter passes native Minecraft font measurements through JNI and draws text natively.
 - Components are reusable and testable, but not every component yet has a dedicated interaction test for every disabled/hover/press/focus state combination.
-- Generic overlay placement and outside-click dismissal, modal focus trapping, accessibility narration, and clipboard/IME support remain follow-up work.
-- Current painter protocol has rounded rects, text, styled text, and clip commands. Gradients, image/texture handles, blur, and GPU batching are not part of this phase.
+- Generic overlay placement/dismissal and accessibility narration remain follow-up work. The dialog's modal input trap is implemented by the current host route; other overlays do not yet expose a shared modal focus-scope API. Clipboard, IME composition, and horizontal scroll-to-caret are not implemented.
+- The painter protocol has rounded rects, optional soft shadows, two-stop gradients, text, styled text, icon IDs, and clip commands. The Minecraft adapter maps gradients to GUI gradients and shadows to its five-layer rounded helper. Per-region blur, image/texture handles, and GPU batching are not part of the neutral contract; alpha fills are supported, and screen-level blur remains host-owned.

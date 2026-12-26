@@ -10,7 +10,7 @@ use std::{
 
 use jni::{
     objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE},
+    sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE},
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
@@ -20,7 +20,7 @@ use maple_ui_components::{
 };
 use maple_ui_core::{
     Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
-    LayoutItem, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
+    LayoutItem, Modifiers, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -68,6 +68,8 @@ const INFO_STATUS_ROW: ComponentId = ComponentId(51);
 const INFO_ROW: ComponentId = ComponentId(52);
 const STATUS_LABEL: ComponentId = ComponentId(53);
 const SUBTLE_BUTTON: ComponentId = ComponentId(54);
+const VARIANT_ROW_CONTINUED: ComponentId = ComponentId(55);
+const SEARCH_OPTIONS_ROW: ComponentId = ComponentId(56);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -157,6 +159,7 @@ struct Session {
     actions: Vec<(ComponentId, i32)>,
     seen_actions: HashMap<ComponentId, u32>,
     pending_actions: VecDeque<i32>,
+    dialog_scope: bool,
 }
 
 struct DashboardData {
@@ -180,6 +183,7 @@ impl Session {
         scale: f32,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
+        let compact_showcase = width < 520.0;
         let mut tree = UiTree::new(width, height, scale);
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
@@ -219,19 +223,52 @@ impl Session {
         )
         .unwrap();
 
-        Self::add_row(&mut tree, 7, 30.0);
+        Self::add_row(&mut tree, 7, if compact_showcase { 62.0 } else { 30.0 });
+        if compact_showcase {
+            tree.set_container_layout(
+                ComponentId(7),
+                ContainerLayout::column(4.0).align(Align::Stretch),
+            );
+        }
         tree.add(
             Some(ComponentId(7)),
             Box::new(SearchField::search(SEARCH, "Search components")),
         )
         .unwrap();
+        if compact_showcase {
+            tree.add(
+                Some(ComponentId(7)),
+                Box::new(Container::new(SEARCH_OPTIONS_ROW)),
+            )
+            .unwrap();
+            tree.set_container_layout(
+                SEARCH_OPTIONS_ROW,
+                ContainerLayout::row(7.0).align(Align::Center),
+            );
+            tree.set_layout_item(
+                SEARCH_OPTIONS_ROW,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(28.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
         tree.add(
-            Some(ComponentId(7)),
+            Some(if compact_showcase {
+                SEARCH_OPTIONS_ROW
+            } else {
+                ComponentId(7)
+            }),
             Box::new(Dropdown::new(DROPDOWN, ["Graphite", "Forest"])),
         )
         .unwrap();
         tree.add(
-            Some(ComponentId(7)),
+            Some(if compact_showcase {
+                SEARCH_OPTIONS_ROW
+            } else {
+                ComponentId(7)
+            }),
             Box::new(
                 SearchableDropdown::new(
                     SEARCHABLE_DROPDOWN,
@@ -256,6 +293,18 @@ impl Session {
                 ..LayoutItem::default()
             },
         );
+        if compact_showcase {
+            for id in [DROPDOWN, SEARCHABLE_DROPDOWN] {
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        height: Dimension::Fixed(28.0),
+                        ..LayoutItem::default()
+                    },
+                );
+            }
+        }
 
         Self::add_row(&mut tree, 10, 34.0);
         tree.add(
@@ -394,13 +443,15 @@ impl Session {
         }
 
         Self::add_row(&mut tree, 29, 34.0);
-        for (id, label, style) in [
+        let variants = [
             (TONAL_BUTTON, "Tonal", ButtonStyle::Tonal),
             (SUBTLE_BUTTON, "Subtle", ButtonStyle::Subtle),
             (OUTLINE_BUTTON, "Outline", ButtonStyle::Outline),
             (TEXT_BUTTON, "Text", ButtonStyle::Text),
             (DANGER_BUTTON, "Remove", ButtonStyle::Danger),
-        ] {
+        ];
+        let first_row_count = if compact_showcase { 3 } else { variants.len() };
+        for (id, label, style) in variants.iter().take(first_row_count).copied() {
             tree.add(
                 Some(VARIANT_ROW),
                 Box::new(Button::new(id, label).with_style(style)),
@@ -414,9 +465,31 @@ impl Session {
                 },
             );
         }
+        if compact_showcase {
+            Self::add_row(&mut tree, VARIANT_ROW_CONTINUED.0, 34.0);
+            for (id, label, style) in variants.iter().skip(first_row_count).copied() {
+                tree.add(
+                    Some(VARIANT_ROW_CONTINUED),
+                    Box::new(Button::new(id, label).with_style(style)),
+                )
+                .unwrap();
+                tree.set_layout_item(
+                    id,
+                    LayoutItem {
+                        width: Dimension::Fill(1.0),
+                        ..LayoutItem::default()
+                    },
+                );
+            }
+        }
         let mut disabled_button = Button::new(DISABLED_BUTTON, "Disabled");
         disabled_button.set_disabled(true);
-        tree.add(Some(VARIANT_ROW), Box::new(disabled_button))
+        let disabled_parent = if compact_showcase {
+            VARIANT_ROW_CONTINUED
+        } else {
+            VARIANT_ROW
+        };
+        tree.add(Some(disabled_parent), Box::new(disabled_button))
             .unwrap();
         tree.set_layout_item(
             DISABLED_BUTTON,
@@ -573,19 +646,36 @@ impl Session {
             },
         );
 
-        for id in [2, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51] {
+        let mut row_ids = vec![2_u64, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51];
+        if compact_showcase {
+            row_ids.push(VARIANT_ROW_CONTINUED.0);
+            row_ids.push(SEARCH_OPTIONS_ROW.0);
+        }
+        for id in row_ids {
             tree.set_container_layout(
                 ComponentId(id),
-                ContainerLayout::row(7.0).align(Align::Center),
+                if id == 7 && compact_showcase {
+                    ContainerLayout::column(4.0).align(Align::Stretch)
+                } else {
+                    ContainerLayout::row(7.0).align(Align::Center)
+                },
             );
             tree.set_layout_item(
                 ComponentId(id),
                 LayoutItem {
                     width: Dimension::Fill(1.0),
                     height: Dimension::Fixed(match id {
+                        7 => {
+                            if compact_showcase {
+                                62.0
+                            } else {
+                                30.0
+                            }
+                        }
                         10 => 34.0,
                         25 => 40.0,
-                        29 => 34.0,
+                        29 | 55 => 34.0,
+                        56 => 28.0,
                         45 => 42.0,
                         51 => 34.0,
                         36 => 42.0,
@@ -611,6 +701,7 @@ impl Session {
             actions: Vec::new(),
             seen_actions: HashMap::new(),
             pending_actions: VecDeque::new(),
+            dialog_scope: false,
         }
     }
 
@@ -915,6 +1006,7 @@ impl Session {
             actions,
             seen_actions,
             pending_actions: VecDeque::new(),
+            dialog_scope: false,
         }
     }
 
@@ -947,6 +1039,10 @@ impl Session {
         self.tree.dispatch(UiEvent::Frame { delta_seconds });
         self.dialog
             .handle_event(UiEvent::Frame { delta_seconds }, self.tree.context());
+        if self.dialog_scope && !self.dialog.is_open() {
+            self.tree.pop_focus_scope();
+            self.dialog_scope = false;
+        }
     }
     fn render(&mut self, mouse_x: f32, mouse_y: f32) -> Vec<u8> {
         self.tree.dispatch(UiEvent::PointerMoved {
@@ -967,6 +1063,8 @@ impl Session {
             .component::<Button>(DIALOG_BUTTON)
             .map_or(0, Button::activation_count);
         if activations > self.seen_dialog_activation {
+            self.tree.push_focus_scope(ROOT);
+            self.dialog_scope = true;
             self.dialog.open_at(self.tree.context().time_seconds());
             self.seen_dialog_activation = activations;
         }
@@ -1015,6 +1113,16 @@ impl Session {
         })
     }
     fn key(&mut self, key: u32, pressed: bool, shift: bool) -> bool {
+        self.key_with_modifiers(
+            key,
+            pressed,
+            Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+        )
+    }
+    fn key_with_modifiers(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
         let key = match key {
             258 => Key::Tab,
             257 => Key::Enter,
@@ -1028,12 +1136,16 @@ impl Session {
             264 => Key::ArrowDown,
             268 => Key::Home,
             269 => Key::End,
+            88 if modifiers.control || modifiers.meta => Key::Cut,
             other => Key::Other(other),
         };
         if self.dialog.is_open() {
             let handled = self.dialog.handle_event(
                 if pressed {
-                    UiEvent::KeyDown { key, shift }
+                    UiEvent::KeyDown {
+                        key,
+                        shift: modifiers.shift,
+                    }
                 } else {
                     UiEvent::KeyUp { key }
                 },
@@ -1042,7 +1154,19 @@ impl Session {
             return handled || pressed;
         }
         let handled = self.tree.dispatch(if pressed {
-            UiEvent::KeyDown { key, shift }
+            if key == Key::Cut {
+                UiEvent::KeyDown {
+                    key,
+                    shift: modifiers.shift,
+                }
+            } else if modifiers.control || modifiers.meta {
+                UiEvent::KeyDownWithModifiers { key, modifiers }
+            } else {
+                UiEvent::KeyDown {
+                    key,
+                    shift: modifiers.shift,
+                }
+            }
         } else {
             UiEvent::KeyUp { key }
         });
@@ -1055,8 +1179,57 @@ impl Session {
         }
         self.tree.dispatch(UiEvent::TextInput { text })
     }
+    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
+        self.tree
+            .dispatch(UiEvent::CompositionUpdate { text, cursor })
+    }
+    fn composition_commit(&mut self, text: String) -> bool {
+        self.tree.dispatch(UiEvent::CompositionCommit { text })
+    }
+    fn composition_cancel(&mut self) -> bool {
+        self.tree.dispatch(UiEvent::CompositionCancel)
+    }
     fn focused(&self) -> bool {
         self.tree.context().focused() == Some(BUTTON)
+    }
+    fn selected_text(&self) -> Option<String> {
+        self.tree.focused_selected_text()
+    }
+    fn cut_selection(&mut self) -> bool {
+        self.tree.dispatch(UiEvent::KeyDown {
+            key: Key::Cut,
+            shift: false,
+        })
+    }
+    fn narration(&self) -> String {
+        if let Some(dialog) = self.dialog.accessibility() {
+            return format!(
+                "Dialog. {}. {}",
+                dialog.label,
+                dialog.value.unwrap_or_default()
+            );
+        }
+        self.tree
+            .focused_accessibility()
+            .map_or_else(String::new, |node| {
+                let role = match node.role {
+                    maple_ui_core::AccessibilityRole::Button => "Button",
+                    maple_ui_core::AccessibilityRole::TextField => "Text field",
+                    maple_ui_core::AccessibilityRole::Checkbox => "Checkbox",
+                    maple_ui_core::AccessibilityRole::Switch => "Switch",
+                    maple_ui_core::AccessibilityRole::Slider => "Slider",
+                    maple_ui_core::AccessibilityRole::Tab => "Tab",
+                    maple_ui_core::AccessibilityRole::List => "Selection",
+                    maple_ui_core::AccessibilityRole::Menu => "Menu",
+                    maple_ui_core::AccessibilityRole::Dialog => "Dialog",
+                    maple_ui_core::AccessibilityRole::Tooltip => "Tooltip",
+                    maple_ui_core::AccessibilityRole::Generic => "Control",
+                };
+                format!("{role}. {}. {}", node.label, node.value.unwrap_or_default())
+            })
+    }
+    fn scroll_offset(&self) -> f32 {
+        self.tree.scroll_offset(ROOT).unwrap_or(0.0)
     }
     fn activations(&self) -> u32 {
         self.tree
@@ -1341,6 +1514,107 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionUpdate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    input: JString<'_>,
+    cursor: jint,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&input) else {
+            return false;
+        };
+        with_session(id, |session| {
+            session.composition_update(text.into(), cursor.max(0) as usize)
+        })
+        .unwrap_or(false)
+    }))
+    .ok()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionCommit(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    input: JString<'_>,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&input) else {
+            return false;
+        };
+        with_session(id, |session| session.composition_commit(text.into())).unwrap_or(false)
+    }))
+    .ok()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionCancel(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jboolean {
+    if with_session(id, Session::composition_cancel).unwrap_or(false) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeSelectedText(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jstring {
+    let selected = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| session.selected_text()).flatten()
+    }))
+    .ok()
+    .flatten();
+    selected
+        .and_then(|text| env.new_string(text).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCutSelection(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jboolean {
+    if with_session(id, Session::cut_selection).unwrap_or(false) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeNarration(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jstring {
+    let narration = with_session(id, |session| session.narration()).unwrap_or_default();
+    env.new_string(narration)
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeKey(
     _env: JNIEnv<'_>,
@@ -1364,6 +1638,42 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeKeyWithModifiers(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    key: jint,
+    pressed: jboolean,
+    shift: jboolean,
+    control: jboolean,
+    alt: jboolean,
+    meta: jboolean,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| {
+            session.key_with_modifiers(
+                key.max(0) as u32,
+                pressed == JNI_TRUE,
+                Modifiers {
+                    shift: shift == JNI_TRUE,
+                    control: control == JNI_TRUE,
+                    alt: alt == JNI_TRUE,
+                    meta: meta == JNI_TRUE,
+                },
+            )
+        })
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeFocused(
     _env: JNIEnv<'_>,
@@ -1375,6 +1685,20 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     } else {
         JNI_FALSE
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeScrollOffset(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jfloat {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| session.scroll_offset())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0.0)
 }
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeActivationCount(
@@ -1487,6 +1811,37 @@ mod tests {
     }
 
     #[test]
+    fn compact_showcase_gives_search_and_selectors_full_rows() {
+        let session = Session::new(320.0, 180.0, 4.0);
+        let search = session
+            .tree
+            .component::<SearchField>(SEARCH)
+            .unwrap()
+            .bounds();
+        let dropdown = session
+            .tree
+            .component::<Dropdown>(DROPDOWN)
+            .unwrap()
+            .bounds();
+        let palette = session
+            .tree
+            .component::<SearchableDropdown>(SEARCHABLE_DROPDOWN)
+            .unwrap()
+            .bounds();
+        assert!(
+            search.width >= 280.0,
+            "search field must remain readable: {search:?}"
+        );
+        assert!(dropdown.width >= 135.0, "dropdown is cramped: {dropdown:?}");
+        assert!(
+            palette.width >= 135.0,
+            "palette selector is cramped: {palette:?}"
+        );
+        assert!(dropdown.x + dropdown.width < palette.x);
+        assert!(palette.x + palette.width <= 298.0);
+    }
+
+    #[test]
     fn session_routes_text_dropdown_and_button_input() {
         let mut session = Session::new(640.0, 360.0, 2.0);
         let field = session
@@ -1509,6 +1864,49 @@ mod tests {
         session.mouse(button.x + 4.0, button.y + 4.0, 0, true);
         session.mouse(button.x + 4.0, button.y + 4.0, 0, false);
         assert_eq!(session.activations(), 1);
+    }
+
+    #[test]
+    fn dialog_scope_traps_and_restores_tree_focus_after_close() {
+        let mut session = Session::new(640.0, 360.0, 2.0);
+        assert!(session.tree.focus_component(SEARCH));
+        session
+            .dialog
+            .open_at(session.tree.context().time_seconds());
+        assert!(session.tree.push_focus_scope(ROOT));
+        session.dialog_scope = true;
+        assert_ne!(session.tree.context().focused(), Some(SEARCH));
+        session.dialog.handle_event(
+            UiEvent::KeyDown {
+                key: Key::Escape,
+                shift: false,
+            },
+            session.tree.context(),
+        );
+        session.frame(1.0);
+        assert_eq!(session.tree.context().focused(), Some(SEARCH));
+        assert!(!session.dialog_scope);
+    }
+
+    #[test]
+    fn text_selection_is_exposed_for_clipboard_and_cut_removes_only_the_selection() {
+        let mut session = Session::new(640.0, 360.0, 2.0);
+        assert!(session.tree.focus_component(SEARCH));
+        assert!(session.text("Maple clipboard".into()));
+        assert!(session.key_with_modifiers(
+            65,
+            true,
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+        ));
+        assert_eq!(session.selected_text().as_deref(), Some("Maple clipboard"));
+        assert!(session.cut_selection());
+        assert_eq!(
+            session.tree.component::<TextField>(SEARCH).unwrap().value(),
+            ""
+        );
     }
 
     #[test]

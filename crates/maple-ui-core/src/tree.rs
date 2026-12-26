@@ -1,10 +1,13 @@
 use std::{any::Any, collections::HashMap};
 
 use crate::{
-    Align, Component, ComponentId, ComponentLifecycle, ContainerLayout, Dimension, Justify, Key,
-    LayoutItem, Painter, Point, Rect, Size, TextMeasurer, UiContext, UiEvent,
+    AccessibilityNode, Align, Color, Component, ComponentId, ComponentLifecycle, ContainerLayout,
+    Dimension, Justify, Key, LayoutItem, Painter, Point, Rect, Size, TextMeasurer, UiContext,
+    UiEvent,
 };
 use std::sync::Arc;
+
+const SCROLLBAR_GUTTER: f32 = 10.0;
 
 struct Node {
     component: Box<dyn Component>,
@@ -18,12 +21,33 @@ struct Node {
     scroll_max: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ScrollbarGeometry {
+    track: Rect,
+    thumb: Rect,
+    axis: crate::Axis,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollbarDrag {
+    component: ComponentId,
+    grab_offset: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FocusScope {
+    root: ComponentId,
+    previous: Option<ComponentId>,
+}
+
 /// Owned component tree with layout, lifecycle, clipping, event bubbling and keyboard focus.
 pub struct UiTree {
     nodes: Vec<Node>,
     indices: HashMap<ComponentId, usize>,
     roots: Vec<ComponentId>,
     pointer_capture: HashMap<u8, ComponentId>,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    focus_scopes: Vec<FocusScope>,
     context: UiContext,
     layout_dirty: bool,
 }
@@ -35,6 +59,8 @@ impl UiTree {
             indices: HashMap::new(),
             roots: Vec::new(),
             pointer_capture: HashMap::new(),
+            scrollbar_drag: None,
+            focus_scopes: Vec::new(),
             context: UiContext::new(width, height, scale_factor),
             layout_dirty: true,
         }
@@ -92,6 +118,80 @@ impl UiTree {
 
     pub fn scroll_offset(&self, id: ComponentId) -> Option<f32> {
         self.node(id).map(|node| node.scroll_offset)
+    }
+
+    /// Restricts keyboard traversal and pointer focus to a component subtree until popped.
+    /// Nested scopes preserve and restore the previous focused component.
+    pub fn push_focus_scope(&mut self, root: ComponentId) -> bool {
+        if self.node(root).is_none() {
+            return false;
+        }
+        let previous = self.context.focused();
+        self.focus_scopes.push(FocusScope { root, previous });
+        let mut focusable = Vec::new();
+        self.collect_focusable(root, &mut focusable);
+        self.change_focus(focusable.first().copied());
+        true
+    }
+
+    /// Restores the focus that was active before the most recently pushed scope.
+    pub fn pop_focus_scope(&mut self) -> bool {
+        let Some(scope) = self.focus_scopes.pop() else {
+            return false;
+        };
+        let restore = scope.previous.filter(|id| {
+            self.node(*id)
+                .is_some_and(|node| node.component.focusable())
+                && self
+                    .focus_scopes
+                    .last()
+                    .is_none_or(|active| self.is_descendant(*id, active.root))
+        });
+        self.change_focus(restore);
+        true
+    }
+
+    /// Gives keyboard focus to a mounted, enabled component that belongs to the active scope.
+    pub fn focus_component(&mut self, id: ComponentId) -> bool {
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        if !node.component.focusable()
+            || self
+                .focus_scopes
+                .last()
+                .is_some_and(|scope| !self.is_descendant(id, scope.root))
+        {
+            return false;
+        }
+        self.change_focus(Some(id));
+        self.ensure_visible(id);
+        true
+    }
+
+    /// Selected text from the focused editable component, if one exists.
+    pub fn focused_selected_text(&self) -> Option<String> {
+        self.context
+            .focused()
+            .and_then(|id| self.node(id))
+            .and_then(|node| node.component.selected_text())
+    }
+
+    /// Semantic description of the focused component for host narration and accessibility.
+    pub fn focused_accessibility(&self) -> Option<AccessibilityNode> {
+        self.context
+            .focused()
+            .and_then(|id| self.node(id))
+            .and_then(|node| node.component.accessibility())
+    }
+
+    /// Accessibility snapshot in tree order. Hosts can announce visible nodes as focus moves.
+    pub fn accessibility_snapshot(&self) -> Vec<AccessibilityNode> {
+        self.nodes
+            .iter()
+            .filter(|node| self.focusable_in_clips(node.component.id()))
+            .filter_map(|node| node.component.accessibility())
+            .collect()
     }
 
     /// Measures and positions nested containers in logical viewport coordinates.
@@ -152,6 +252,7 @@ impl UiTree {
             self.remove(child);
         }
         let node = self.nodes.remove(index);
+        self.focus_scopes.retain(|scope| scope.root != id);
         self.pointer_capture.retain(|_, captured| *captured != id);
         self.indices.remove(&id);
         for next in index..self.nodes.len() {
@@ -187,6 +288,7 @@ impl UiTree {
                 scale_factor,
             } => {
                 self.context.resize(width, height, scale_factor);
+                self.scrollbar_drag = None;
                 self.layout_dirty = true;
                 self.layout();
                 self.broadcast(UiEvent::Resize {
@@ -201,11 +303,20 @@ impl UiTree {
             }
             UiEvent::PointerMoved { position } => {
                 self.context.move_pointer(position);
-                self.broadcast(UiEvent::PointerMoved { position })
+                let dragging = self.update_scrollbar_drag(position);
+                self.broadcast(UiEvent::PointerMoved { position }) || dragging
             }
             UiEvent::PointerDown { position, button } => {
                 self.context.move_pointer(position);
+                if button == 0 && self.begin_scrollbar_drag(position) {
+                    return true;
+                }
                 let target = self.hit_target(position);
+                if self.focus_scopes.last().is_some_and(|scope| {
+                    target.is_none_or(|target| !self.is_descendant(target, scope.root))
+                }) {
+                    return true;
+                }
                 if button == 0 {
                     let focus = target.filter(|id| {
                         self.node(*id)
@@ -227,6 +338,9 @@ impl UiTree {
                 self.context.move_pointer(position);
                 // Hover state follows the release position even when the pointer is captured.
                 self.broadcast(UiEvent::PointerMoved { position });
+                if button == 0 && self.scrollbar_drag.take().is_some() {
+                    return true;
+                }
                 let captured = self.pointer_capture.remove(&button);
                 let target = captured.or_else(|| self.hit_target(position));
                 target.is_some_and(|id| {
@@ -260,6 +374,15 @@ impl UiTree {
                 key: Key::Tab,
                 shift,
             } => self.move_focus(shift),
+            UiEvent::KeyDownWithModifiers {
+                key: Key::Tab,
+                modifiers,
+            } => self.move_focus(modifiers.shift),
+            UiEvent::KeyDownWithModifiers { key, modifiers } => {
+                self.context.focused().is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::KeyDownWithModifiers { key, modifiers })
+                })
+            }
             UiEvent::KeyDown { key, shift } => self
                 .context
                 .focused()
@@ -272,6 +395,19 @@ impl UiTree {
                 .context
                 .focused()
                 .is_some_and(|id| self.dispatch_bubble(id, UiEvent::TextInput { text })),
+            UiEvent::CompositionUpdate { text, cursor } => {
+                self.context.focused().is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::CompositionUpdate { text, cursor })
+                })
+            }
+            UiEvent::CompositionCommit { text } => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::CompositionCommit { text })),
+            UiEvent::CompositionCancel => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::CompositionCancel)),
             UiEvent::FocusChanged { .. } => false,
         }
     }
@@ -303,7 +439,7 @@ impl UiTree {
         );
         self.nodes[index].clip_bounds = inner;
         let main_available = axis_main(layout.axis, inner.width, inner.height);
-        let cross_available = axis_cross(layout.axis, inner.width, inner.height);
+        let mut cross_available = axis_cross(layout.axis, inner.width, inner.height);
         let gap = layout.gap.max(0.0);
         let mut sizes = Vec::with_capacity(children.len());
         let mut fixed_total = 0.0;
@@ -347,6 +483,11 @@ impl UiTree {
         );
         let content_main = sizes.iter().map(|(size, _, _)| *size).sum::<f32>() + gaps_total;
         let max_scroll = (content_main - main_available).max(0.0);
+        // Reserve a narrow content gutter only when an overlay scrollbar is present.
+        // This keeps right-aligned values clear without wasting space in short lists.
+        if layout.scrollable && max_scroll > 0.0 {
+            cross_available = (cross_available - SCROLLBAR_GUTTER).max(0.0);
+        }
         let scroll = if layout.scrollable {
             self.nodes[index].scroll_offset.clamp(0.0, max_scroll)
         } else {
@@ -412,8 +553,12 @@ impl UiTree {
         // Match keyboard order to visual tree order. Insertion order differs when a
         // nested branch is added before a later sibling.
         let mut focusable = Vec::new();
-        for root in &self.roots {
-            self.collect_focusable(*root, &mut focusable);
+        if let Some(scope) = self.focus_scopes.last() {
+            self.collect_focusable(scope.root, &mut focusable);
+        } else {
+            for root in &self.roots {
+                self.collect_focusable(*root, &mut focusable);
+            }
         }
         if focusable.is_empty() {
             self.change_focus(None);
@@ -431,7 +576,55 @@ impl UiTree {
             (None, false) => 0,
         };
         self.change_focus(Some(focusable[next]));
+        self.ensure_visible(focusable[next]);
         true
+    }
+
+    fn ensure_visible(&mut self, id: ComponentId) {
+        let mut ancestor = self.node(id).and_then(|node| node.parent);
+        while let Some(parent_id) = ancestor {
+            let Some(parent_index) = self.node_index(parent_id) else {
+                break;
+            };
+            let scrollable = self.nodes[parent_index]
+                .container
+                .filter(|layout| layout.scrollable);
+            if let Some(layout) = scrollable {
+                let viewport = self.nodes[parent_index].clip_bounds;
+                let Some(target) = self.node(id).map(|node| node.component.bounds()) else {
+                    break;
+                };
+                let current = self.nodes[parent_index].scroll_offset;
+                let correction = match layout.axis {
+                    crate::Axis::Vertical if target.height > viewport.height => {
+                        target.y - viewport.y
+                    }
+                    crate::Axis::Vertical if target.y < viewport.y => target.y - viewport.y,
+                    crate::Axis::Vertical
+                        if target.y + target.height > viewport.y + viewport.height =>
+                    {
+                        target.y + target.height - viewport.y - viewport.height
+                    }
+                    crate::Axis::Horizontal if target.width > viewport.width => {
+                        target.x - viewport.x
+                    }
+                    crate::Axis::Horizontal if target.x < viewport.x => target.x - viewport.x,
+                    crate::Axis::Horizontal
+                        if target.x + target.width > viewport.x + viewport.width =>
+                    {
+                        target.x + target.width - viewport.x - viewport.width
+                    }
+                    _ => 0.0,
+                };
+                if correction.abs() > f32::EPSILON {
+                    let max = self.nodes[parent_index].scroll_max;
+                    self.nodes[parent_index].scroll_offset = (current + correction).clamp(0.0, max);
+                    let bounds = self.nodes[parent_index].component.bounds();
+                    self.layout_node(parent_id, bounds);
+                }
+            }
+            ancestor = self.node(parent_id).and_then(|node| node.parent);
+        }
     }
 
     fn change_focus(&mut self, next: Option<ComponentId>) {
@@ -500,14 +693,26 @@ impl UiTree {
         let Some(node) = self.node(id) else {
             return;
         };
-        if node.component.focusable() && self.visible_in_clips(id) {
+        if node.component.focusable() && self.focusable_in_clips(id) {
             out.push(id);
         }
         for child in &node.children {
             self.collect_focusable(*child, out);
         }
     }
-    fn visible_in_clips(&self, id: ComponentId) -> bool {
+
+    fn is_descendant(&self, mut id: ComponentId, root: ComponentId) -> bool {
+        loop {
+            if id == root {
+                return true;
+            }
+            let Some(parent) = self.node(id).and_then(|node| node.parent) else {
+                return false;
+            };
+            id = parent;
+        }
+    }
+    fn focusable_in_clips(&self, id: ComponentId) -> bool {
         let Some(node) = self.node(id) else {
             return false;
         };
@@ -521,9 +726,16 @@ impl UiTree {
                 return false;
             };
             if parent_node.container.is_some_and(|layout| layout.clip) {
-                visible = visible.intersection(parent_node.clip_bounds);
-                if visible.is_empty() {
-                    return false;
+                if parent_node
+                    .container
+                    .is_some_and(|layout| layout.scrollable)
+                {
+                    // Focus traversal can reach offscreen children and then scroll them into view.
+                } else {
+                    visible = visible.intersection(parent_node.clip_bounds);
+                    if visible.is_empty() {
+                        return false;
+                    }
                 }
             }
             parent = parent_node.parent;
@@ -580,9 +792,112 @@ impl UiTree {
         for child in &node.children {
             self.paint_node(*child, painter);
         }
+        if let Some(layout) = node.container.filter(|layout| layout.scrollable) {
+            if let Some(scrollbar) = scrollbar_geometry(
+                node.clip_bounds,
+                node.content_extent,
+                node.scroll_offset,
+                layout.axis,
+            ) {
+                let hovered =
+                    scrollbar_hit_bounds(scrollbar.track).contains(self.context.pointer());
+                let track = if hovered {
+                    Color(0x36_FFFFFF)
+                } else {
+                    Color(0x22_FFFFFF)
+                };
+                let thumb = if hovered {
+                    self.context.theme().colors.primary
+                } else {
+                    Color(0x88_C8CDD4)
+                };
+                painter.rounded_rect(scrollbar.track, 2.0, track, Color::TRANSPARENT);
+                painter.rounded_rect(scrollbar.thumb, 2.0, thumb, Color::TRANSPARENT);
+            }
+        }
         if clip {
             painter.pop_clip();
         }
+    }
+
+    fn begin_scrollbar_drag(&mut self, position: Point) -> bool {
+        for index in (0..self.nodes.len()).rev() {
+            let node = &self.nodes[index];
+            let Some(layout) = node.container.filter(|layout| layout.scrollable) else {
+                continue;
+            };
+            let Some(geometry) = scrollbar_geometry(
+                node.clip_bounds,
+                node.content_extent,
+                node.scroll_offset,
+                layout.axis,
+            ) else {
+                continue;
+            };
+            if !scrollbar_hit_bounds(geometry.track).contains(position) {
+                continue;
+            }
+            let component = node.component.id();
+            let coordinate = scrollbar_coordinate(geometry.axis, position);
+            let thumb_start = scrollbar_axis_start(geometry.axis, geometry.thumb);
+            let thumb_length = scrollbar_axis_length(geometry.axis, geometry.thumb);
+            let grab_offset = if geometry.thumb.contains(position) {
+                coordinate - thumb_start
+            } else {
+                thumb_length / 2.0
+            };
+            self.scrollbar_drag = Some(ScrollbarDrag {
+                component,
+                grab_offset,
+            });
+            self.update_scrollbar_drag(position);
+            return true;
+        }
+        false
+    }
+
+    fn update_scrollbar_drag(&mut self, position: Point) -> bool {
+        let Some(drag) = self.scrollbar_drag else {
+            return false;
+        };
+        let Some(index) = self.node_index(drag.component) else {
+            self.scrollbar_drag = None;
+            return false;
+        };
+        let Some(layout) = self.nodes[index]
+            .container
+            .filter(|layout| layout.scrollable)
+        else {
+            self.scrollbar_drag = None;
+            return false;
+        };
+        let Some(geometry) = scrollbar_geometry(
+            self.nodes[index].clip_bounds,
+            self.nodes[index].content_extent,
+            self.nodes[index].scroll_offset,
+            layout.axis,
+        ) else {
+            self.scrollbar_drag = None;
+            return false;
+        };
+        let track_start = scrollbar_axis_start(geometry.axis, geometry.track);
+        let track_length = scrollbar_axis_length(geometry.axis, geometry.track);
+        let thumb_length = scrollbar_axis_length(geometry.axis, geometry.thumb);
+        let travel = (track_length - thumb_length).max(0.0);
+        if travel <= f32::EPSILON {
+            return false;
+        }
+        let coordinate = scrollbar_coordinate(geometry.axis, position);
+        let progress = ((coordinate - drag.grab_offset - track_start) / travel).clamp(0.0, 1.0);
+        let max = self.nodes[index].scroll_max;
+        let next = max * progress;
+        if (next - self.nodes[index].scroll_offset).abs() < f32::EPSILON {
+            return true;
+        }
+        self.nodes[index].scroll_offset = next;
+        let bounds = self.nodes[index].component.bounds();
+        self.layout_node(drag.component, bounds);
+        true
     }
 
     fn paint_overlays(&self, id: ComponentId, painter: &mut dyn Painter) {
@@ -606,6 +921,87 @@ impl UiTree {
     }
     fn node(&self, id: ComponentId) -> Option<&Node> {
         self.node_index(id).map(|index| &self.nodes[index])
+    }
+}
+
+fn scrollbar_geometry(
+    viewport: Rect,
+    content_extent: f32,
+    offset: f32,
+    axis: crate::Axis,
+) -> Option<ScrollbarGeometry> {
+    let viewport_extent = match axis {
+        crate::Axis::Horizontal => viewport.width,
+        crate::Axis::Vertical => viewport.height,
+    };
+    if viewport_extent <= 24.0 || content_extent <= viewport_extent || !content_extent.is_finite() {
+        return None;
+    }
+    let margin = 4.0;
+    let thickness = 3.0;
+    let track = match axis {
+        crate::Axis::Vertical => Rect::new(
+            viewport.x + viewport.width - margin - thickness,
+            viewport.y + margin,
+            thickness,
+            (viewport.height - margin * 2.0).max(0.0),
+        ),
+        crate::Axis::Horizontal => Rect::new(
+            viewport.x + margin,
+            viewport.y + viewport.height - margin - thickness,
+            (viewport.width - margin * 2.0).max(0.0),
+            thickness,
+        ),
+    };
+    let track_extent = match axis {
+        crate::Axis::Horizontal => track.width,
+        crate::Axis::Vertical => track.height,
+    };
+    if track_extent <= 0.0 {
+        return None;
+    }
+    let thumb_extent = (track_extent * viewport_extent / content_extent)
+        .clamp(16.0_f32.min(track_extent), track_extent);
+    let scroll_max = (content_extent - viewport_extent).max(0.0);
+    let travel = (track_extent - thumb_extent).max(0.0);
+    let start = match axis {
+        crate::Axis::Horizontal => track.x,
+        crate::Axis::Vertical => track.y,
+    } + travel * (offset / scroll_max).clamp(0.0, 1.0);
+    let thumb = match axis {
+        crate::Axis::Vertical => Rect::new(track.x, start, track.width, thumb_extent),
+        crate::Axis::Horizontal => Rect::new(start, track.y, thumb_extent, track.height),
+    };
+    Some(ScrollbarGeometry { track, thumb, axis })
+}
+
+fn scrollbar_hit_bounds(track: Rect) -> Rect {
+    Rect::new(
+        track.x - 5.0,
+        track.y - 2.0,
+        track.width + 10.0,
+        track.height + 4.0,
+    )
+}
+
+fn scrollbar_coordinate(axis: crate::Axis, point: Point) -> f32 {
+    match axis {
+        crate::Axis::Horizontal => point.x,
+        crate::Axis::Vertical => point.y,
+    }
+}
+
+fn scrollbar_axis_start(axis: crate::Axis, rect: Rect) -> f32 {
+    match axis {
+        crate::Axis::Horizontal => rect.x,
+        crate::Axis::Vertical => rect.y,
+    }
+}
+
+fn scrollbar_axis_length(axis: crate::Axis, rect: Rect) -> f32 {
+    match axis {
+        crate::Axis::Horizontal => rect.width,
+        crate::Axis::Vertical => rect.height,
     }
 }
 
@@ -804,6 +1200,16 @@ mod tests {
         fn push_clip(&mut self, rect: Rect) {
             self.0.push(rect);
         }
+        fn pop_clip(&mut self) {}
+    }
+    #[derive(Default)]
+    struct ShapePainter(Vec<Rect>);
+    impl Painter for ShapePainter {
+        fn rounded_rect(&mut self, rect: Rect, _: f32, _: Color, _: Color) {
+            self.0.push(rect);
+        }
+        fn text(&mut self, _: &str, _: f32, _: f32, _: Color, _: TextAlign, _: TextSize) {}
+        fn push_clip(&mut self, _: Rect) {}
         fn pop_clip(&mut self) {}
     }
     fn probe(id: u64, focusable: bool) -> Probe {
@@ -1015,6 +1421,38 @@ mod tests {
     }
 
     #[test]
+    fn nested_focus_scope_traps_traversal_and_restores_previous_focus() {
+        let mut tree = UiTree::new(200.0, 80.0, 1.0);
+        for (id, parent) in [
+            (1, None),
+            (2, Some(1)),
+            (3, Some(1)),
+            (4, Some(3)),
+            (5, Some(3)),
+        ] {
+            let mut item = probe(id, id != 1 && id != 3);
+            item.bounds = Rect::new(id as f32 * 10.0, 4.0, 20.0, 24.0);
+            tree.add(parent.map(ComponentId), Box::new(item)).unwrap();
+        }
+        assert!(tree.focus_component(ComponentId(2)));
+        assert!(tree.push_focus_scope(ComponentId(3)));
+        assert_eq!(tree.context().focused(), Some(ComponentId(4)));
+        assert!(!tree.focus_component(ComponentId(2)));
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(5)));
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(4)));
+        assert!(tree.pop_focus_scope());
+        assert_eq!(tree.context().focused(), Some(ComponentId(2)));
+    }
+
+    #[test]
     fn clipped_container_uses_its_padded_content_viewport() {
         let mut tree = UiTree::new(100.0, 50.0, 1.0);
         tree.add(None, Box::new(probe(1, false))).unwrap();
@@ -1037,5 +1475,92 @@ mod tests {
             position: Point::new(10.0, 5.0),
             button: 0,
         }));
+    }
+
+    #[test]
+    fn scrollable_container_paints_a_track_and_thumb_inside_its_clip() {
+        let mut tree = UiTree::new(100.0, 48.0, 1.0);
+        tree.add(None, Box::new(probe(1, false))).unwrap();
+        for id in 2..5 {
+            tree.add(Some(ComponentId(1)), Box::new(probe(id, false)))
+                .unwrap();
+            tree.set_layout_item(ComponentId(id), LayoutItem::fixed(100.0, 30.0));
+        }
+        tree.set_container_layout(
+            ComponentId(1),
+            ContainerLayout::column(0.0).scrollable(true),
+        );
+        tree.layout();
+
+        let mut painter = ShapePainter::default();
+        tree.paint(&mut painter);
+        assert_eq!(painter.0.len(), 2);
+        assert!(painter.0[1].height < painter.0[0].height);
+        assert!(painter.0[0].x + painter.0[0].width <= 100.0);
+    }
+
+    #[test]
+    fn keyboard_focus_reveals_offscreen_children_and_scrollbar_can_be_dragged() {
+        let root = ComponentId(1);
+        let mut tree = UiTree::new(100.0, 48.0, 1.0);
+        tree.add(None, Box::new(probe(root.0, false))).unwrap();
+        for id in 2..5 {
+            tree.add(Some(root), Box::new(probe(id, true))).unwrap();
+            tree.set_layout_item(ComponentId(id), LayoutItem::fixed(100.0, 30.0));
+        }
+        tree.set_container_layout(root, ContainerLayout::column(0.0).scrollable(true));
+        tree.layout();
+
+        for expected in 2..=4 {
+            assert!(tree.dispatch(UiEvent::KeyDown {
+                key: Key::Tab,
+                shift: false,
+            }));
+            assert_eq!(tree.context().focused(), Some(ComponentId(expected)));
+            let bounds = tree
+                .component::<Probe>(ComponentId(expected))
+                .unwrap()
+                .bounds;
+            assert!(bounds.y >= 0.0);
+            assert!(bounds.y + bounds.height <= 48.0);
+        }
+        assert!(tree.scroll_offset(root).unwrap() > 0.0);
+
+        assert!(tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(94.0, 5.0),
+            button: 0,
+        }));
+        assert_eq!(tree.scroll_offset(root), Some(0.0));
+        assert!(tree.dispatch(UiEvent::PointerMoved {
+            position: Point::new(94.0, 43.0),
+        }));
+        assert!(tree.scroll_offset(root).unwrap() > 0.0);
+        assert!(tree.dispatch(UiEvent::PointerUp {
+            position: Point::new(94.0, 43.0),
+            button: 0,
+        }));
+    }
+
+    #[test]
+    fn overflowing_scroll_container_reserves_a_gutter_for_its_thumb() {
+        let root = ComponentId(1);
+        let child = ComponentId(2);
+        let mut tree = UiTree::new(100.0, 48.0, 1.0);
+        tree.add(None, Box::new(probe(root.0, false))).unwrap();
+        tree.add(Some(root), Box::new(probe(child.0, false)))
+            .unwrap();
+        tree.set_layout_item(
+            child,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(60.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_container_layout(root, ContainerLayout::column(0.0).scrollable(true));
+        tree.layout();
+
+        let child_bounds = tree.component::<Probe>(child).unwrap().bounds;
+        assert_eq!(child_bounds.width, 90.0);
     }
 }
