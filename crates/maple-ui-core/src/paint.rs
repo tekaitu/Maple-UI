@@ -36,6 +36,19 @@ pub enum GradientAxis {
     Vertical,
 }
 
+/// One normalized stop in a host-independent linear gradient.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub position: f32,
+    pub color: Color,
+}
+
+impl GradientStop {
+    pub const fn new(position: f32, color: Color) -> Self {
+        Self { position, color }
+    }
+}
+
 /// Backend-neutral paint operations. The interface uses logical UI coordinates only.
 pub trait Painter {
     fn rounded_rect(&mut self, rect: crate::Rect, radius: f32, fill: Color, border: Color);
@@ -44,6 +57,16 @@ pub trait Painter {
     fn shadow(&mut self, _rect: crate::Rect, _radius: f32, _spread: f32, _color: Color) {}
     /// Fills a rectangular region with a two-stop linear gradient. Hosts may opt out.
     fn gradient(&mut self, _rect: crate::Rect, _start: Color, _end: Color, _axis: GradientAxis) {}
+    /// Fills a region with a bounded, multi-stop gradient. Stops are ordered by position.
+    fn linear_gradient(
+        &mut self,
+        _rect: crate::Rect,
+        _stops: &[GradientStop],
+        _axis: GradientAxis,
+    ) {
+    }
+    /// Blurs the already-rendered host backdrop under this region. Hosts may opt out.
+    fn backdrop_blur(&mut self, _rect: crate::Rect, _radius: f32) {}
     /// Draws one host-provided atlas glyph. IDs are opaque to the framework.
     fn icon(&mut self, _id: u32, _rect: crate::Rect, _color: Color) {}
     fn text(&mut self, value: &str, x: f32, y: f32, color: Color, align: TextAlign, size: TextSize);

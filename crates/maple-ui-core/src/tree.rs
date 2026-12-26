@@ -1,8 +1,9 @@
 use std::{any::Any, collections::HashMap};
 
 use crate::{
-    Align, Color, Component, ComponentId, ComponentLifecycle, ContainerLayout, Dimension, Justify,
-    Key, LayoutItem, Painter, Point, Rect, Size, TextMeasurer, UiContext, UiEvent,
+    AccessibilityNode, Align, Color, Component, ComponentId, ComponentLifecycle, ContainerLayout,
+    Dimension, Justify, Key, LayoutItem, Painter, Point, Rect, Size, TextMeasurer, UiContext,
+    UiEvent,
 };
 use std::sync::Arc;
 
@@ -33,6 +34,12 @@ struct ScrollbarDrag {
     grab_offset: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FocusScope {
+    root: ComponentId,
+    previous: Option<ComponentId>,
+}
+
 /// Owned component tree with layout, lifecycle, clipping, event bubbling and keyboard focus.
 pub struct UiTree {
     nodes: Vec<Node>,
@@ -40,6 +47,7 @@ pub struct UiTree {
     roots: Vec<ComponentId>,
     pointer_capture: HashMap<u8, ComponentId>,
     scrollbar_drag: Option<ScrollbarDrag>,
+    focus_scopes: Vec<FocusScope>,
     context: UiContext,
     layout_dirty: bool,
 }
@@ -52,6 +60,7 @@ impl UiTree {
             roots: Vec::new(),
             pointer_capture: HashMap::new(),
             scrollbar_drag: None,
+            focus_scopes: Vec::new(),
             context: UiContext::new(width, height, scale_factor),
             layout_dirty: true,
         }
@@ -109,6 +118,80 @@ impl UiTree {
 
     pub fn scroll_offset(&self, id: ComponentId) -> Option<f32> {
         self.node(id).map(|node| node.scroll_offset)
+    }
+
+    /// Restricts keyboard traversal and pointer focus to a component subtree until popped.
+    /// Nested scopes preserve and restore the previous focused component.
+    pub fn push_focus_scope(&mut self, root: ComponentId) -> bool {
+        if self.node(root).is_none() {
+            return false;
+        }
+        let previous = self.context.focused();
+        self.focus_scopes.push(FocusScope { root, previous });
+        let mut focusable = Vec::new();
+        self.collect_focusable(root, &mut focusable);
+        self.change_focus(focusable.first().copied());
+        true
+    }
+
+    /// Restores the focus that was active before the most recently pushed scope.
+    pub fn pop_focus_scope(&mut self) -> bool {
+        let Some(scope) = self.focus_scopes.pop() else {
+            return false;
+        };
+        let restore = scope.previous.filter(|id| {
+            self.node(*id)
+                .is_some_and(|node| node.component.focusable())
+                && self
+                    .focus_scopes
+                    .last()
+                    .is_none_or(|active| self.is_descendant(*id, active.root))
+        });
+        self.change_focus(restore);
+        true
+    }
+
+    /// Gives keyboard focus to a mounted, enabled component that belongs to the active scope.
+    pub fn focus_component(&mut self, id: ComponentId) -> bool {
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        if !node.component.focusable()
+            || self
+                .focus_scopes
+                .last()
+                .is_some_and(|scope| !self.is_descendant(id, scope.root))
+        {
+            return false;
+        }
+        self.change_focus(Some(id));
+        self.ensure_visible(id);
+        true
+    }
+
+    /// Selected text from the focused editable component, if one exists.
+    pub fn focused_selected_text(&self) -> Option<String> {
+        self.context
+            .focused()
+            .and_then(|id| self.node(id))
+            .and_then(|node| node.component.selected_text())
+    }
+
+    /// Semantic description of the focused component for host narration and accessibility.
+    pub fn focused_accessibility(&self) -> Option<AccessibilityNode> {
+        self.context
+            .focused()
+            .and_then(|id| self.node(id))
+            .and_then(|node| node.component.accessibility())
+    }
+
+    /// Accessibility snapshot in tree order. Hosts can announce visible nodes as focus moves.
+    pub fn accessibility_snapshot(&self) -> Vec<AccessibilityNode> {
+        self.nodes
+            .iter()
+            .filter(|node| self.focusable_in_clips(node.component.id()))
+            .filter_map(|node| node.component.accessibility())
+            .collect()
     }
 
     /// Measures and positions nested containers in logical viewport coordinates.
@@ -169,6 +252,7 @@ impl UiTree {
             self.remove(child);
         }
         let node = self.nodes.remove(index);
+        self.focus_scopes.retain(|scope| scope.root != id);
         self.pointer_capture.retain(|_, captured| *captured != id);
         self.indices.remove(&id);
         for next in index..self.nodes.len() {
@@ -228,6 +312,11 @@ impl UiTree {
                     return true;
                 }
                 let target = self.hit_target(position);
+                if self.focus_scopes.last().is_some_and(|scope| {
+                    target.is_none_or(|target| !self.is_descendant(target, scope.root))
+                }) {
+                    return true;
+                }
                 if button == 0 {
                     let focus = target.filter(|id| {
                         self.node(*id)
@@ -285,6 +374,15 @@ impl UiTree {
                 key: Key::Tab,
                 shift,
             } => self.move_focus(shift),
+            UiEvent::KeyDownWithModifiers {
+                key: Key::Tab,
+                modifiers,
+            } => self.move_focus(modifiers.shift),
+            UiEvent::KeyDownWithModifiers { key, modifiers } => {
+                self.context.focused().is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::KeyDownWithModifiers { key, modifiers })
+                })
+            }
             UiEvent::KeyDown { key, shift } => self
                 .context
                 .focused()
@@ -297,6 +395,19 @@ impl UiTree {
                 .context
                 .focused()
                 .is_some_and(|id| self.dispatch_bubble(id, UiEvent::TextInput { text })),
+            UiEvent::CompositionUpdate { text, cursor } => {
+                self.context.focused().is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::CompositionUpdate { text, cursor })
+                })
+            }
+            UiEvent::CompositionCommit { text } => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::CompositionCommit { text })),
+            UiEvent::CompositionCancel => self
+                .context
+                .focused()
+                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::CompositionCancel)),
             UiEvent::FocusChanged { .. } => false,
         }
     }
@@ -442,8 +553,12 @@ impl UiTree {
         // Match keyboard order to visual tree order. Insertion order differs when a
         // nested branch is added before a later sibling.
         let mut focusable = Vec::new();
-        for root in &self.roots {
-            self.collect_focusable(*root, &mut focusable);
+        if let Some(scope) = self.focus_scopes.last() {
+            self.collect_focusable(scope.root, &mut focusable);
+        } else {
+            for root in &self.roots {
+                self.collect_focusable(*root, &mut focusable);
+            }
         }
         if focusable.is_empty() {
             self.change_focus(None);
@@ -583,6 +698,18 @@ impl UiTree {
         }
         for child in &node.children {
             self.collect_focusable(*child, out);
+        }
+    }
+
+    fn is_descendant(&self, mut id: ComponentId, root: ComponentId) -> bool {
+        loop {
+            if id == root {
+                return true;
+            }
+            let Some(parent) = self.node(id).and_then(|node| node.parent) else {
+                return false;
+            };
+            id = parent;
         }
     }
     fn focusable_in_clips(&self, id: ComponentId) -> bool {
@@ -1291,6 +1418,38 @@ mod tests {
             shift: false,
         }));
         assert_eq!(tree.context().focused(), Some(ComponentId(3)));
+    }
+
+    #[test]
+    fn nested_focus_scope_traps_traversal_and_restores_previous_focus() {
+        let mut tree = UiTree::new(200.0, 80.0, 1.0);
+        for (id, parent) in [
+            (1, None),
+            (2, Some(1)),
+            (3, Some(1)),
+            (4, Some(3)),
+            (5, Some(3)),
+        ] {
+            let mut item = probe(id, id != 1 && id != 3);
+            item.bounds = Rect::new(id as f32 * 10.0, 4.0, 20.0, 24.0);
+            tree.add(parent.map(ComponentId), Box::new(item)).unwrap();
+        }
+        assert!(tree.focus_component(ComponentId(2)));
+        assert!(tree.push_focus_scope(ComponentId(3)));
+        assert_eq!(tree.context().focused(), Some(ComponentId(4)));
+        assert!(!tree.focus_component(ComponentId(2)));
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(5)));
+        assert!(tree.dispatch(UiEvent::KeyDown {
+            key: Key::Tab,
+            shift: false
+        }));
+        assert_eq!(tree.context().focused(), Some(ComponentId(4)));
+        assert!(tree.pop_focus_scope());
+        assert_eq!(tree.context().focused(), Some(ComponentId(2)));
     }
 
     #[test]

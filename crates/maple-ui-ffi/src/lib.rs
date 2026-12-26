@@ -10,7 +10,7 @@ use std::{
 
 use jni::{
     objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE},
+    sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE},
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
@@ -20,7 +20,7 @@ use maple_ui_components::{
 };
 use maple_ui_core::{
     Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
-    LayoutItem, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
+    LayoutItem, Modifiers, Padding, Point, Rect, TextMeasurer, TextStyle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -159,6 +159,7 @@ struct Session {
     actions: Vec<(ComponentId, i32)>,
     seen_actions: HashMap<ComponentId, u32>,
     pending_actions: VecDeque<i32>,
+    dialog_scope: bool,
 }
 
 struct DashboardData {
@@ -700,6 +701,7 @@ impl Session {
             actions: Vec::new(),
             seen_actions: HashMap::new(),
             pending_actions: VecDeque::new(),
+            dialog_scope: false,
         }
     }
 
@@ -1004,6 +1006,7 @@ impl Session {
             actions,
             seen_actions,
             pending_actions: VecDeque::new(),
+            dialog_scope: false,
         }
     }
 
@@ -1036,6 +1039,10 @@ impl Session {
         self.tree.dispatch(UiEvent::Frame { delta_seconds });
         self.dialog
             .handle_event(UiEvent::Frame { delta_seconds }, self.tree.context());
+        if self.dialog_scope && !self.dialog.is_open() {
+            self.tree.pop_focus_scope();
+            self.dialog_scope = false;
+        }
     }
     fn render(&mut self, mouse_x: f32, mouse_y: f32) -> Vec<u8> {
         self.tree.dispatch(UiEvent::PointerMoved {
@@ -1056,6 +1063,8 @@ impl Session {
             .component::<Button>(DIALOG_BUTTON)
             .map_or(0, Button::activation_count);
         if activations > self.seen_dialog_activation {
+            self.tree.push_focus_scope(ROOT);
+            self.dialog_scope = true;
             self.dialog.open_at(self.tree.context().time_seconds());
             self.seen_dialog_activation = activations;
         }
@@ -1104,6 +1113,16 @@ impl Session {
         })
     }
     fn key(&mut self, key: u32, pressed: bool, shift: bool) -> bool {
+        self.key_with_modifiers(
+            key,
+            pressed,
+            Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+        )
+    }
+    fn key_with_modifiers(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
         let key = match key {
             258 => Key::Tab,
             257 => Key::Enter,
@@ -1117,12 +1136,16 @@ impl Session {
             264 => Key::ArrowDown,
             268 => Key::Home,
             269 => Key::End,
+            88 if modifiers.control || modifiers.meta => Key::Cut,
             other => Key::Other(other),
         };
         if self.dialog.is_open() {
             let handled = self.dialog.handle_event(
                 if pressed {
-                    UiEvent::KeyDown { key, shift }
+                    UiEvent::KeyDown {
+                        key,
+                        shift: modifiers.shift,
+                    }
                 } else {
                     UiEvent::KeyUp { key }
                 },
@@ -1131,7 +1154,19 @@ impl Session {
             return handled || pressed;
         }
         let handled = self.tree.dispatch(if pressed {
-            UiEvent::KeyDown { key, shift }
+            if key == Key::Cut {
+                UiEvent::KeyDown {
+                    key,
+                    shift: modifiers.shift,
+                }
+            } else if modifiers.control || modifiers.meta {
+                UiEvent::KeyDownWithModifiers { key, modifiers }
+            } else {
+                UiEvent::KeyDown {
+                    key,
+                    shift: modifiers.shift,
+                }
+            }
         } else {
             UiEvent::KeyUp { key }
         });
@@ -1144,8 +1179,54 @@ impl Session {
         }
         self.tree.dispatch(UiEvent::TextInput { text })
     }
+    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
+        self.tree
+            .dispatch(UiEvent::CompositionUpdate { text, cursor })
+    }
+    fn composition_commit(&mut self, text: String) -> bool {
+        self.tree.dispatch(UiEvent::CompositionCommit { text })
+    }
+    fn composition_cancel(&mut self) -> bool {
+        self.tree.dispatch(UiEvent::CompositionCancel)
+    }
     fn focused(&self) -> bool {
         self.tree.context().focused() == Some(BUTTON)
+    }
+    fn selected_text(&self) -> Option<String> {
+        self.tree.focused_selected_text()
+    }
+    fn cut_selection(&mut self) -> bool {
+        self.tree.dispatch(UiEvent::KeyDown {
+            key: Key::Cut,
+            shift: false,
+        })
+    }
+    fn narration(&self) -> String {
+        if let Some(dialog) = self.dialog.accessibility() {
+            return format!(
+                "Dialog. {}. {}",
+                dialog.label,
+                dialog.value.unwrap_or_default()
+            );
+        }
+        self.tree
+            .focused_accessibility()
+            .map_or_else(String::new, |node| {
+                let role = match node.role {
+                    maple_ui_core::AccessibilityRole::Button => "Button",
+                    maple_ui_core::AccessibilityRole::TextField => "Text field",
+                    maple_ui_core::AccessibilityRole::Checkbox => "Checkbox",
+                    maple_ui_core::AccessibilityRole::Switch => "Switch",
+                    maple_ui_core::AccessibilityRole::Slider => "Slider",
+                    maple_ui_core::AccessibilityRole::Tab => "Tab",
+                    maple_ui_core::AccessibilityRole::List => "Selection",
+                    maple_ui_core::AccessibilityRole::Menu => "Menu",
+                    maple_ui_core::AccessibilityRole::Dialog => "Dialog",
+                    maple_ui_core::AccessibilityRole::Tooltip => "Tooltip",
+                    maple_ui_core::AccessibilityRole::Generic => "Control",
+                };
+                format!("{role}. {}. {}", node.label, node.value.unwrap_or_default())
+            })
     }
     fn scroll_offset(&self) -> f32 {
         self.tree.scroll_offset(ROOT).unwrap_or(0.0)
@@ -1433,6 +1514,107 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         JNI_FALSE
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionUpdate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    input: JString<'_>,
+    cursor: jint,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&input) else {
+            return false;
+        };
+        with_session(id, |session| {
+            session.composition_update(text.into(), cursor.max(0) as usize)
+        })
+        .unwrap_or(false)
+    }))
+    .ok()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionCommit(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    input: JString<'_>,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(text) = env.get_string(&input) else {
+            return false;
+        };
+        with_session(id, |session| session.composition_commit(text.into())).unwrap_or(false)
+    }))
+    .ok()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCompositionCancel(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jboolean {
+    if with_session(id, Session::composition_cancel).unwrap_or(false) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeSelectedText(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jstring {
+    let selected = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| session.selected_text()).flatten()
+    }))
+    .ok()
+    .flatten();
+    selected
+        .and_then(|text| env.new_string(text).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCutSelection(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jboolean {
+    if with_session(id, Session::cut_selection).unwrap_or(false) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeNarration(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jstring {
+    let narration = with_session(id, |session| session.narration()).unwrap_or_default();
+    env.new_string(narration)
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeKey(
     _env: JNIEnv<'_>,
@@ -1445,6 +1627,42 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     let handled = catch_unwind(AssertUnwindSafe(|| {
         with_session(id, |session| {
             session.key(key.max(0) as u32, pressed == JNI_TRUE, shift == JNI_TRUE)
+        })
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    if handled {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeKeyWithModifiers(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    key: jint,
+    pressed: jboolean,
+    shift: jboolean,
+    control: jboolean,
+    alt: jboolean,
+    meta: jboolean,
+) -> jboolean {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| {
+            session.key_with_modifiers(
+                key.max(0) as u32,
+                pressed == JNI_TRUE,
+                Modifiers {
+                    shift: shift == JNI_TRUE,
+                    control: control == JNI_TRUE,
+                    alt: alt == JNI_TRUE,
+                    meta: meta == JNI_TRUE,
+                },
+            )
         })
     }))
     .ok()
@@ -1646,6 +1864,49 @@ mod tests {
         session.mouse(button.x + 4.0, button.y + 4.0, 0, true);
         session.mouse(button.x + 4.0, button.y + 4.0, 0, false);
         assert_eq!(session.activations(), 1);
+    }
+
+    #[test]
+    fn dialog_scope_traps_and_restores_tree_focus_after_close() {
+        let mut session = Session::new(640.0, 360.0, 2.0);
+        assert!(session.tree.focus_component(SEARCH));
+        session
+            .dialog
+            .open_at(session.tree.context().time_seconds());
+        assert!(session.tree.push_focus_scope(ROOT));
+        session.dialog_scope = true;
+        assert_ne!(session.tree.context().focused(), Some(SEARCH));
+        session.dialog.handle_event(
+            UiEvent::KeyDown {
+                key: Key::Escape,
+                shift: false,
+            },
+            session.tree.context(),
+        );
+        session.frame(1.0);
+        assert_eq!(session.tree.context().focused(), Some(SEARCH));
+        assert!(!session.dialog_scope);
+    }
+
+    #[test]
+    fn text_selection_is_exposed_for_clipboard_and_cut_removes_only_the_selection() {
+        let mut session = Session::new(640.0, 360.0, 2.0);
+        assert!(session.tree.focus_component(SEARCH));
+        assert!(session.text("Maple clipboard".into()));
+        assert!(session.key_with_modifiers(
+            65,
+            true,
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+        ));
+        assert_eq!(session.selected_text().as_deref(), Some("Maple clipboard"));
+        assert!(session.cut_selection());
+        assert_eq!(
+            session.tree.component::<TextField>(SEARCH).unwrap().value(),
+            ""
+        );
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, ComponentSize, Easing, FontWeight, GradientAxis, Key, Painter,
-    Point, Rect, Size, TextAlign, TextStyle, Transition, UiContext, UiEvent,
+    AccessibilityNode, AccessibilityRole, Color, Component, ComponentId, ComponentSize, Easing,
+    FontWeight, GradientAxis, GradientStop, Key, Modifiers, Painter, Point, Rect, Size, TextAlign,
+    TextStyle, Transition, UiContext, UiEvent,
 };
 
 fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: bool) -> Color {
@@ -126,6 +127,8 @@ pub struct TextField {
     placeholder: String,
     cursor: usize,
     anchor: usize,
+    preedit: String,
+    preedit_cursor: usize,
     max_chars: Option<usize>,
     focused: bool,
     hovered: bool,
@@ -143,6 +146,8 @@ impl TextField {
             placeholder: placeholder.into(),
             cursor: 0,
             anchor: 0,
+            preedit: String::new(),
+            preedit_cursor: 0,
             max_chars: None,
             focused: false,
             hovered: false,
@@ -172,6 +177,8 @@ impl TextField {
         self.value = self.truncate_to_limit(&value);
         self.cursor = self.value.len();
         self.anchor = self.cursor;
+        self.preedit.clear();
+        self.preedit_cursor = 0;
     }
     pub fn with_max_chars(mut self, max_chars: usize) -> Self {
         self.max_chars = Some(max_chars);
@@ -211,6 +218,31 @@ impl TextField {
         self.cursor = range.start;
         self.anchor = range.start;
         true
+    }
+    fn insert_text(&mut self, text: &str) {
+        self.preedit.clear();
+        self.preedit_cursor = 0;
+        if text.chars().any(char::is_control) {
+            return;
+        }
+        self.delete_selection();
+        let remaining = self.max_chars.map_or(usize::MAX, |limit| {
+            limit.saturating_sub(self.value.chars().count())
+        });
+        if remaining > 0 {
+            let insert: String = text.chars().take(remaining).collect();
+            self.value.insert_str(self.cursor, &insert);
+            self.cursor += insert.len();
+            self.anchor = self.cursor;
+        }
+    }
+    fn set_preedit(&mut self, text: String, cursor: usize) {
+        self.preedit = text.chars().filter(|ch| !ch.is_control()).collect();
+        self.preedit_cursor = self
+            .preedit
+            .char_indices()
+            .nth(cursor.min(self.preedit.chars().count()))
+            .map_or(self.preedit.len(), |(index, _)| index);
     }
     fn prefix(&self) -> &str {
         &self.value[..self.cursor.min(self.value.len())]
@@ -302,6 +334,26 @@ impl Component for TextField {
     fn focusable(&self) -> bool {
         !self.disabled
     }
+    fn selected_text(&self) -> Option<String> {
+        self.focused.then(|| {
+            self.selection()
+                .map_or_else(String::new, |range| self.value[range].to_owned())
+        })
+    }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        Some(AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::TextField,
+            label: self.placeholder.clone(),
+            value: Some(self.value.clone()),
+            hint: self
+                .focused
+                .then(|| "Use arrow keys to move the cursor".into()),
+            enabled: !self.disabled,
+            selected: false,
+            expanded: false,
+        })
+    }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
             UiEvent::PointerMoved { .. } => {
@@ -321,18 +373,20 @@ impl Component for TextField {
                 true
             }
             UiEvent::TextInput { text } if self.focused && !self.disabled => {
-                if !text.chars().any(char::is_control) {
-                    self.delete_selection();
-                    let remaining = self.max_chars.map_or(usize::MAX, |limit| {
-                        limit.saturating_sub(self.value.chars().count())
-                    });
-                    if remaining > 0 {
-                        let insert: String = text.chars().take(remaining).collect();
-                        self.value.insert_str(self.cursor, &insert);
-                        self.cursor += insert.len();
-                        self.anchor = self.cursor;
-                    }
-                }
+                self.insert_text(&text);
+                true
+            }
+            UiEvent::CompositionUpdate { text, cursor } if self.focused && !self.disabled => {
+                self.set_preedit(text, cursor);
+                true
+            }
+            UiEvent::CompositionCommit { text } if self.focused && !self.disabled => {
+                self.insert_text(&text);
+                true
+            }
+            UiEvent::CompositionCancel if self.focused => {
+                self.preedit.clear();
+                self.preedit_cursor = 0;
                 true
             }
             UiEvent::KeyDown {
@@ -346,6 +400,23 @@ impl Component for TextField {
                 key: Key::Delete, ..
             } if self.focused && !self.disabled => {
                 self.delete();
+                true
+            }
+            UiEvent::KeyDown { key: Key::Cut, .. } if self.focused && !self.disabled => {
+                self.delete_selection();
+                true
+            }
+            UiEvent::KeyDownWithModifiers {
+                key: Key::Other(65),
+                modifiers: Modifiers { control: true, .. },
+            }
+            | UiEvent::KeyDownWithModifiers {
+                key: Key::Other(65),
+                modifiers: Modifiers { meta: true, .. },
+            } if self.focused && !self.disabled => {
+                self.anchor = 0;
+                self.cursor = self.value.len();
+                self.preedit.clear();
                 true
             }
             UiEvent::KeyDown {
@@ -453,18 +524,45 @@ impl Component for TextField {
         } else {
             &self.value
         };
-        draw_label(
-            painter,
-            shown,
-            left - scroll_x,
-            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
-            if self.value.is_empty() {
-                context.theme().colors.muted
-            } else {
-                context.theme().colors.text
-            },
-            TextAlign::Left,
-        );
+        let baseline = self.bounds.y + (self.bounds.height - 11.0) / 2.0;
+        let text_color = if self.value.is_empty() {
+            context.theme().colors.muted
+        } else {
+            context.theme().colors.text
+        };
+        if self.preedit.is_empty() {
+            draw_label(
+                painter,
+                shown,
+                left - scroll_x,
+                baseline,
+                text_color,
+                TextAlign::Left,
+            );
+        } else {
+            painter.styled_text(
+                self.prefix(),
+                left - scroll_x,
+                baseline,
+                TextStyle::body().with_color(text_color),
+            );
+            let prefix_x = left + prefix_width - scroll_x;
+            let preedit_width = context
+                .measure_text(&self.preedit, TextStyle::body())
+                .advance;
+            painter.styled_text(
+                &self.preedit,
+                prefix_x,
+                baseline,
+                TextStyle::body().with_color(text_color),
+            );
+            painter.styled_text(
+                &self.value[self.cursor..],
+                prefix_x + preedit_width,
+                baseline,
+                TextStyle::body().with_color(text_color),
+            );
+        }
         if let Some(selection) = self.selection() {
             let before_width = context
                 .measure_text(&self.value[..selection.start], TextStyle::body())
@@ -490,8 +588,38 @@ impl Component for TextField {
                 TextStyle::body().with_color(context.theme().colors.text),
             );
         }
+        let composition_caret = if self.preedit.is_empty() {
+            None
+        } else {
+            let x = left + prefix_width - scroll_x;
+            painter.styled_text(
+                &self.preedit,
+                x,
+                self.bounds.y + (self.bounds.height - 11.0) / 2.0,
+                TextStyle::body().with_color(context.theme().colors.text),
+            );
+            let composition_width = context
+                .measure_text(&self.preedit, TextStyle::body())
+                .advance;
+            painter.rounded_rect(
+                Rect::new(
+                    x,
+                    self.bounds.y + self.bounds.height - 6.0,
+                    composition_width,
+                    1.0,
+                ),
+                0.5,
+                context.theme().colors.primary,
+                Color::TRANSPARENT,
+            );
+            Some(
+                x + context
+                    .measure_text(&self.preedit[..self.preedit_cursor], TextStyle::body())
+                    .advance,
+            )
+        };
         if self.focused && (context.time_seconds() % 1.0) < 0.55 {
-            let caret_x = left + prefix_width - scroll_x;
+            let caret_x = composition_caret.unwrap_or(left + prefix_width - scroll_x);
             painter.rounded_rect(
                 Rect::new(
                     caret_x,
@@ -735,6 +863,22 @@ macro_rules! toggle_component {
             }
             fn focusable(&self) -> bool {
                 !self.inner.disabled
+            }
+            fn accessibility(&self) -> Option<AccessibilityNode> {
+                Some(AccessibilityNode {
+                    id: self.inner.id,
+                    role: if self.inner.kind == ToggleKind::Check {
+                        AccessibilityRole::Checkbox
+                    } else {
+                        AccessibilityRole::Switch
+                    },
+                    label: self.inner.label.clone(),
+                    value: Some(if self.inner.checked { "On" } else { "Off" }.into()),
+                    hint: None,
+                    enabled: !self.inner.disabled,
+                    selected: self.inner.checked,
+                    expanded: false,
+                })
             }
             fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
                 self.inner.handle(event, context)
@@ -1077,6 +1221,18 @@ impl Component for Dropdown {
     fn focusable(&self) -> bool {
         !self.disabled && !self.options.is_empty()
     }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        Some(AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::List,
+            label: "Selection".into(),
+            value: self.selected().map(str::to_owned),
+            hint: Some("Use arrow keys to change the selection".into()),
+            enabled: !self.disabled,
+            selected: false,
+            expanded: self.open,
+        })
+    }
     fn hit_test_overlay(&self, point: Point) -> bool {
         self.open
             && point.x >= self.bounds.x
@@ -1183,6 +1339,7 @@ impl Component for Dropdown {
             self.bounds.width,
             shown as f32 * self.row_height() * progress,
         );
+        painter.backdrop_blur(menu, 5.0);
         painter.shadow(
             menu,
             theme.corner_radius(0),
@@ -1192,7 +1349,7 @@ impl Component for Dropdown {
         painter.rounded_rect(
             menu,
             theme.corner_radius(0),
-            theme.colors.surface,
+            fade_alpha(theme.colors.surface, 0.94),
             theme.colors.border,
         );
         painter.push_clip(menu);
@@ -1538,10 +1695,11 @@ impl Component for SearchableDropdown {
             self.bounds.width,
             self.option_height * (1 + visible) as f32 * progress,
         );
+        painter.backdrop_blur(popup, 5.0);
         painter.rounded_rect(
             popup,
             theme.corner_radius(0),
-            theme.colors.surface,
+            fade_alpha(theme.colors.surface, 0.94),
             theme.colors.border,
         );
         let search_row = Rect::new(
@@ -2563,6 +2721,7 @@ impl Component for ContextMenu {
             self.bounds.width,
             self.visible_rows() as f32 * self.option_height * progress,
         );
+        painter.backdrop_blur(popup, 5.0);
         painter.shadow(
             popup,
             theme.corner_radius(0),
@@ -2572,7 +2731,7 @@ impl Component for ContextMenu {
         painter.rounded_rect(
             popup,
             theme.corner_radius(0),
-            theme.colors.surface,
+            fade_alpha(theme.colors.surface, 0.94),
             theme.colors.border,
         );
         painter.push_clip(popup);
@@ -2703,6 +2862,7 @@ impl Component for Tooltip {
                 .clamp(0.0, (context.viewport().height - 20.0).max(0.0))
         };
         let rect = Rect::new(x, y, width, 20.0);
+        painter.backdrop_blur(rect, 3.0);
         painter.rounded_rect(
             rect,
             theme.corner_radius(0),
@@ -2887,6 +3047,18 @@ impl Component for Dialog {
     fn hit_test_visible(&self) -> bool {
         self.visible
     }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        self.visible.then(|| AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::Dialog,
+            label: self.title.clone(),
+            value: Some(self.message.clone()),
+            hint: Some("Tab changes action. Escape cancels.".into()),
+            enabled: self.open,
+            selected: false,
+            expanded: self.open,
+        })
+    }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
             UiEvent::FocusChanged { focused } => {
@@ -2976,6 +3148,7 @@ impl Component for Dialog {
         let overlay = Color(((153.0 * progress) as u32) << 24);
         painter.rounded_rect(self.bounds, 0.0, overlay, Color::TRANSPARENT);
         let panel = self.panel_bounds(context);
+        painter.backdrop_blur(panel, 8.0);
         painter.shadow(
             panel,
             theme.corner_radius(2),
@@ -2983,7 +3156,7 @@ impl Component for Dialog {
             fade_color(theme.colors.shadow, progress),
         );
         let surface =
-            Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
+            Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((235.0 * progress) as u32) << 24);
         let border =
             Color((theme.colors.border.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
         painter.rounded_rect(
@@ -3023,15 +3196,19 @@ impl Component for Dialog {
                     .with_weight(FontWeight::Bold),
             );
         }
-        painter.gradient(
+        painter.linear_gradient(
             Rect::new(
                 panel.x + 14.0,
                 panel.y + 30.0,
                 (panel.width - 28.0).max(0.0),
                 1.0,
             ),
-            Color(0x55E25303),
-            Color(0x00E25303),
+            &[
+                GradientStop::new(0.0, Color(0x00E25303)),
+                GradientStop::new(0.18, Color(0x66E25303)),
+                GradientStop::new(0.72, Color(0x1CE25303)),
+                GradientStop::new(1.0, Color(0x00E25303)),
+            ],
             GradientAxis::Horizontal,
         );
         let body_style = TextStyle::body().with_color(theme.colors.muted);
@@ -3163,6 +3340,7 @@ impl Component for StatusLabel {
 mod tests {
     use super::*;
     use maple_ui_core::{Point, UiTree};
+    use maple_ui_render::CommandBuffer;
 
     #[test]
     fn controls_use_named_size_metrics_for_intrinsic_measurement() {
@@ -3240,6 +3418,43 @@ mod tests {
                 .unwrap()
                 .value(),
             "Zbcde"
+        );
+    }
+
+    #[test]
+    fn text_field_exposes_selection_for_clipboard_and_renders_ime_preedit() {
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        let mut field = TextField::new(ComponentId(36), "Name");
+        field.set_value("Maple");
+        field.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+        tree.add(None, Box::new(field)).unwrap();
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(12.0, 20.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::Home,
+            shift: false,
+        });
+        tree.dispatch(UiEvent::KeyDown {
+            key: Key::ArrowRight,
+            shift: true,
+        });
+        assert_eq!(tree.focused_selected_text().as_deref(), Some("M"));
+        tree.dispatch(UiEvent::CompositionUpdate {
+            text: "é".into(),
+            cursor: 1,
+        });
+        let mut output = CommandBuffer::new();
+        tree.paint(&mut output);
+        assert!(output.commands().iter().any(|command| matches!(command,
+            maple_ui_render::DrawCommand::StyledText { value, .. } if value == "é")));
+        tree.dispatch(UiEvent::CompositionCommit { text: "é".into() });
+        assert_eq!(
+            tree.component::<TextField>(ComponentId(36))
+                .unwrap()
+                .value(),
+            "éaple"
         );
     }
 

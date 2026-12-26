@@ -3,6 +3,7 @@
 mod action_card;
 mod button;
 mod controls;
+mod hud_widget;
 mod info_row;
 mod panel;
 
@@ -13,5 +14,6 @@ pub use controls::{
     SearchField, SearchableDropdown, SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField,
     ToggleSwitch, Tooltip,
 };
+pub use hud_widget::HudWidget;
 pub use info_row::InfoRow;
 pub use panel::Panel;
