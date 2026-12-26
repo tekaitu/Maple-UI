@@ -1,5 +1,5 @@
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
-use maple_ui_components::{Button, Container, HudWidgetRow, Switch};
+use maple_ui_components::{Button, Container, HudWidgetRow, Switch, VirtualList};
 use maple_ui_core::{
     Component, ComponentId, ContainerLayout, Dimension, Key, LayoutItem, Painter, Point, Rect,
     Theme, UiEvent, UiTree,
@@ -70,6 +70,21 @@ fn render_tree() -> UiTree {
         widget.set_selected(index == 7);
         tree.add(None, Box::new(widget)).unwrap();
     }
+    tree
+}
+
+fn large_virtual_list_tree() -> UiTree {
+    let mut tree = UiTree::new(480.0, 360.0, 1.0);
+    tree.add(
+        None,
+        Box::new(VirtualList::new(
+            ComponentId(900),
+            (0..10_000).map(|index| format!("Cosmetic item {index:05}")),
+        )),
+    )
+    .unwrap();
+    tree.set_layout_item(ComponentId(900), LayoutItem::fixed(300.0, 300.0));
+    tree.layout();
     tree
 }
 
@@ -209,6 +224,29 @@ fn ui_hot_paths(criterion: &mut Criterion) {
     }
     render.bench_function("jni_stream_encode_32_shadows", |b| {
         b.iter(|| black_box(shadow_stream.encode()))
+    });
+    let large_list = large_virtual_list_tree();
+    let mut list_commands = CommandBuffer::new();
+    render.bench_function("command_generation_virtual_list_10000_items", |b| {
+        b.iter(|| {
+            list_commands.clear();
+            large_list.paint(&mut list_commands);
+            black_box(list_commands.commands().len());
+        })
+    });
+    render.bench_function("input_virtual_list_navigation_10000_items", |b| {
+        b.iter_batched(
+            large_virtual_list_tree,
+            |mut tree| {
+                tree.focus_component(ComponentId(900));
+                tree.dispatch(UiEvent::KeyDown {
+                    key: Key::End,
+                    shift: false,
+                });
+                black_box(tree.focused_accessibility());
+            },
+            BatchSize::SmallInput,
+        )
     });
     render.finish();
 }

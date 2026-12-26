@@ -1,6 +1,7 @@
 //! Reusable, stateful components built on the shared core and renderer contracts.
 
 mod action_card;
+mod advanced;
 mod button;
 mod controls;
 mod hud_widget;
@@ -8,6 +9,11 @@ mod info_row;
 mod panel;
 
 pub use action_card::ActionCard;
+pub use advanced::{
+    Breadcrumbs, ColorPicker, Divider, EmptyState, ExpandableSection, Icon, Image, KeyChord,
+    KeybindCapture, LoadingIndicator, NavigationItem, NavigationList, ProgressBar, RadioGroup,
+    SearchableMultiSelect, SectionHeader, SegmentedControl, ToastCenter, ToastTone, VirtualList,
+};
 pub use button::{Button, ButtonStyle, IconButton, InteractionState};
 pub use controls::{
     Checkbox, Container, ContextMenu, Dialog, DialogAction, Dropdown, HudWidgetRow, ScrollList,

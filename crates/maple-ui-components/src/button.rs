@@ -205,6 +205,11 @@ impl Component for Button {
                 }
                 activate
             }
+            UiEvent::PointerCancelled { button: 0 } if self.pressed => {
+                self.pressed = false;
+                Self::set_transition(&mut self.press, false, context);
+                true
+            }
             UiEvent::FocusChanged { focused } => {
                 self.focused = focused && !self.disabled;
                 Self::set_transition(&mut self.focus, self.focused, context);
@@ -458,6 +463,30 @@ mod tests {
         button.set_selected(true);
         assert!(button.state().selected);
         assert!(!button.state().focused);
+    }
+
+    #[test]
+    fn pointer_cancellation_clears_press_without_activating() {
+        let mut button = Button::new(ComponentId(99), "Cancel");
+        button.set_bounds(Rect::new(0.0, 0.0, 90.0, 28.0));
+        let context = UiContext::new(120.0, 80.0, 1.0);
+        assert!(button.handle_event(
+            UiEvent::PointerDown {
+                position: Point::new(5.0, 5.0),
+                button: 0
+            },
+            &context
+        ));
+        assert!(button.handle_event(UiEvent::PointerCancelled { button: 0 }, &context));
+        button.handle_event(
+            UiEvent::PointerUp {
+                position: Point::new(5.0, 5.0),
+                button: 0,
+            },
+            &context,
+        );
+        assert_eq!(button.activation_count(), 0);
+        assert!(!button.pressed);
     }
 
     #[test]

@@ -24,6 +24,15 @@ pub enum AccessibilityRole {
     Menu,
     Dialog,
     Tooltip,
+    RadioGroup,
+    ColorPicker,
+    Progress,
+    Navigation,
+    Breadcrumb,
+    Image,
+    Alert,
+    Separator,
+    Group,
 }
 
 /// Host-neutral semantics for screen readers and keyboard guidance.
@@ -61,7 +70,17 @@ pub trait Component: Any + Send {
     }
     /// Returns whether a point belongs to this component's painted overlay surface.
     /// Overlay hit targets are checked above regular siblings to match paint order.
-    fn hit_test_overlay(&self, _point: Point) -> bool {
+    fn hit_test_overlay(&self, _point: Point, _context: &UiContext) -> bool {
+        false
+    }
+    /// Closes an open popover when a pointer press lands outside it. Return `true` when
+    /// the component dismissed an overlay; the same press is still routed to its target.
+    fn dismiss_overlay(&mut self, _point: Point, _context: &UiContext) -> bool {
+        false
+    }
+    /// Signals that handling the most recent input changed intrinsic geometry.
+    /// The tree consumes this flag from the event handler and performs one layout pass.
+    fn take_layout_invalidation(&mut self) -> bool {
         false
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool;

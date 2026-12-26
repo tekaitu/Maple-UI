@@ -15,7 +15,7 @@ fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: boo
         context.theme().colors.border
     }
 }
-fn draw_surface(
+pub(crate) fn draw_surface(
     painter: &mut dyn Painter,
     context: &UiContext,
     rect: Rect,
@@ -35,7 +35,7 @@ fn draw_surface(
         focus_border(context, focused, hovered, disabled),
     );
 }
-fn draw_label(
+pub(crate) fn draw_label(
     painter: &mut dyn Painter,
     value: &str,
     x: f32,
@@ -51,7 +51,7 @@ fn draw_label(
     );
 }
 
-fn mix_color(a: Color, b: Color, amount: f32) -> Color {
+pub(crate) fn mix_color(a: Color, b: Color, amount: f32) -> Color {
     let amount = amount.clamp(0.0, 1.0);
     let mut result = 0u32;
     for shift in [0, 8, 16, 24] {
@@ -62,9 +62,31 @@ fn mix_color(a: Color, b: Color, amount: f32) -> Color {
     Color(result)
 }
 
-fn fade_color(color: Color, opacity: f32) -> Color {
+pub(crate) fn fade_color(color: Color, opacity: f32) -> Color {
     let alpha = (((color.0 >> 24) & 0xFF) as f32 * opacity.clamp(0.0, 1.0)).round() as u32;
     Color((color.0 & 0x00FF_FFFF) | (alpha << 24))
+}
+
+/// Places a popup beside its anchor, flipping above when that side has more room and clamping
+/// the result to the logical viewport. Rendering and hit testing share this geometry.
+pub(crate) fn place_popup(anchor: Rect, desired_height: f32, viewport: Size) -> Rect {
+    let margin = 5.0;
+    let gap = 3.0;
+    let width = anchor.width.min((viewport.width - margin * 2.0).max(0.0));
+    let x = anchor
+        .x
+        .clamp(margin, (viewport.width - width - margin).max(margin));
+    let below = (viewport.height - margin - anchor.y - anchor.height - gap).max(0.0);
+    let above = (anchor.y - margin - gap).max(0.0);
+    let use_above = desired_height > below && above > below;
+    let available = if use_above { above } else { below };
+    let height = desired_height.min(available);
+    let y = if use_above {
+        (anchor.y - gap - height).max(margin)
+    } else {
+        (anchor.y + anchor.height + gap).min(viewport.height - margin - height)
+    };
+    Rect::new(x, y, width, height)
 }
 
 fn ellipsize_text(text: &str, max_width: f32, style: TextStyle, context: &UiContext) -> String {
@@ -723,6 +745,10 @@ impl Toggle {
                 }
                 true
             }
+            UiEvent::PointerCancelled { button: 0 } if self.pressed => {
+                self.pressed = false;
+                true
+            }
             UiEvent::KeyDown {
                 key: Key::Space | Key::Enter,
                 ..
@@ -1008,6 +1034,10 @@ impl Component for Slider {
                 self.dragging = false;
                 true
             }
+            UiEvent::PointerCancelled { .. } if self.dragging => {
+                self.dragging = false;
+                true
+            }
             UiEvent::KeyDown {
                 key: Key::ArrowLeft,
                 shift,
@@ -1194,23 +1224,23 @@ impl Dropdown {
     fn row_height(&self) -> f32 {
         self.option_height
     }
+    fn popup(&self, context: &UiContext) -> Rect {
+        place_popup(
+            self.bounds,
+            self.options.len().min(5) as f32 * self.row_height(),
+            context.viewport(),
+        )
+    }
+    fn popup_rows(&self, context: &UiContext) -> usize {
+        ((self.popup(context).height / self.row_height()).floor() as usize).min(self.options.len())
+    }
 }
 impl Component for Dropdown {
     fn id(&self) -> ComponentId {
         self.id
     }
     fn bounds(&self) -> Rect {
-        Rect::new(
-            self.bounds.x,
-            self.bounds.y,
-            self.bounds.width,
-            self.bounds.height
-                + if self.open {
-                    self.options.len().min(5) as f32 * self.row_height()
-                } else {
-                    0.0
-                },
-        )
+        self.bounds
     }
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
@@ -1233,15 +1263,16 @@ impl Component for Dropdown {
             expanded: self.open,
         })
     }
-    fn hit_test_overlay(&self, point: Point) -> bool {
-        self.open
-            && point.x >= self.bounds.x
-            && point.x < self.bounds.x + self.bounds.width
-            && point.y >= self.bounds.y + self.bounds.height
-            && point.y
-                < self.bounds.y
-                    + self.bounds.height
-                    + self.options.len().min(5) as f32 * self.row_height()
+    fn hit_test_overlay(&self, point: Point, context: &UiContext) -> bool {
+        self.open && self.popup(context).contains(point)
+    }
+    fn dismiss_overlay(&mut self, point: Point, context: &UiContext) -> bool {
+        if self.open && !self.popup(context).contains(point) && !self.bounds.contains(point) {
+            self.set_open(false, context);
+            true
+        } else {
+            false
+        }
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         self.option_height = context.theme().option_height_for(self.size);
@@ -1256,17 +1287,21 @@ impl Component for Dropdown {
             UiEvent::PointerDown {
                 position,
                 button: 0,
-            } if !self.disabled && self.bounds().contains(position) => {
-                if self.open && position.y >= self.bounds.y + self.bounds.height {
-                    let index = ((position.y - self.bounds.y - self.bounds.height)
-                        / self.row_height())
-                    .floor() as usize;
-                    if index < self.options.len().min(5) {
-                        self.selected = index;
-                        self.set_open(false, context);
-                    }
-                } else {
-                    self.set_open(!self.open, context);
+            } if !self.disabled && self.bounds.contains(position) => {
+                self.set_open(!self.open, context);
+                true
+            }
+            UiEvent::PointerDown {
+                position,
+                button: 0,
+            } if self.open && self.popup(context).contains(position) => {
+                let popup = self.popup(context);
+                let rows = self.popup_rows(context);
+                let row_height = popup.height / rows.max(1) as f32;
+                let index = ((position.y - popup.y) / row_height).floor() as usize;
+                if index < rows {
+                    self.selected = index;
+                    self.set_open(false, context);
                 }
                 true
             }
@@ -1332,12 +1367,13 @@ impl Component for Dropdown {
             return;
         }
         let theme = context.theme();
-        let shown = self.options.len().min(5);
+        let shown = self.popup_rows(context);
+        let full_menu = self.popup(context);
         let menu = Rect::new(
-            self.bounds.x,
-            self.bounds.y + self.bounds.height,
-            self.bounds.width,
-            shown as f32 * self.row_height() * progress,
+            full_menu.x,
+            full_menu.y,
+            full_menu.width,
+            full_menu.height * progress,
         );
         painter.backdrop_blur(menu, 5.0);
         painter.shadow(
@@ -1354,7 +1390,7 @@ impl Component for Dropdown {
         );
         painter.push_clip(menu);
         for index in 0..shown {
-            let row_height = self.row_height() * progress;
+            let row_height = menu.height / shown.max(1) as f32;
             let row = Rect::new(
                 menu.x + 1.0,
                 menu.y + index as f32 * row_height,
@@ -1513,6 +1549,18 @@ impl SearchableDropdown {
         };
         self.keep_active_visible();
     }
+    fn popup(&self, context: &UiContext) -> Rect {
+        place_popup(
+            self.bounds,
+            self.option_height * (1 + self.visible_rows()) as f32,
+            context.viewport(),
+        )
+    }
+    fn popup_visible_rows(&self, context: &UiContext) -> usize {
+        let header = self.option_height.min(self.popup(context).height);
+        (((self.popup(context).height - header) / self.option_height).floor() as usize)
+            .min(self.visible_rows())
+    }
 }
 
 impl Component for SearchableDropdown {
@@ -1520,17 +1568,7 @@ impl Component for SearchableDropdown {
         self.id
     }
     fn bounds(&self) -> Rect {
-        let popup_height = if self.open {
-            self.option_height * (1 + self.visible_rows()) as f32
-        } else {
-            0.0
-        };
-        Rect::new(
-            self.bounds.x,
-            self.bounds.y,
-            self.bounds.width,
-            self.bounds.height + popup_height,
-        )
+        self.bounds
     }
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
@@ -1541,12 +1579,16 @@ impl Component for SearchableDropdown {
     fn focusable(&self) -> bool {
         !self.disabled && !self.options.is_empty()
     }
-    fn hit_test_overlay(&self, point: Point) -> bool {
-        self.open
-            && point.x >= self.bounds.x
-            && point.x < self.bounds.x + self.bounds.width
-            && point.y >= self.bounds.y + self.bounds.height
-            && point.y < self.bounds().y + self.bounds().height
+    fn hit_test_overlay(&self, point: Point, context: &UiContext) -> bool {
+        self.open && self.popup(context).contains(point)
+    }
+    fn dismiss_overlay(&mut self, point: Point, context: &UiContext) -> bool {
+        if self.open && !self.popup(context).contains(point) && !self.bounds.contains(point) {
+            self.set_open(false, context);
+            true
+        } else {
+            false
+        }
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         self.option_height = context.theme().option_height_for(self.size);
@@ -1561,14 +1603,20 @@ impl Component for SearchableDropdown {
             UiEvent::PointerDown {
                 position,
                 button: 0,
-            } if !self.disabled && self.bounds().contains(position) => {
-                if position.y < self.bounds.y + self.bounds.height {
-                    self.set_open(!self.open, context);
-                    return true;
-                }
-                let list_start = self.bounds.y + self.bounds.height + self.option_height;
-                if position.y >= list_start {
-                    let row = ((position.y - list_start) / self.option_height).floor() as usize;
+            } if !self.disabled && self.bounds.contains(position) => {
+                self.set_open(!self.open, context);
+                true
+            }
+            UiEvent::PointerDown {
+                position,
+                button: 0,
+            } if self.open && self.popup(context).contains(position) => {
+                let popup = self.popup(context);
+                let header = self.option_height.min(popup.height);
+                if position.y >= popup.y + header {
+                    let row_height =
+                        (popup.height - header) / self.popup_visible_rows(context).max(1) as f32;
+                    let row = ((position.y - popup.y - header) / row_height).floor() as usize;
                     let filtered_row = self.scroll_start + row;
                     if let Some(index) = self.filtered_option_at(filtered_row) {
                         self.selected = index;
@@ -1579,9 +1627,9 @@ impl Component for SearchableDropdown {
             }
             UiEvent::Scroll {
                 position, delta_y, ..
-            } if self.open && self.bounds().contains(position) => {
+            } if self.open && self.popup(context).contains(position) => {
                 let count = self.filtered_count();
-                let max_start = count.saturating_sub(self.visible_rows());
+                let max_start = count.saturating_sub(self.popup_visible_rows(context).max(1));
                 self.scroll_start = if delta_y < 0.0 {
                     (self.scroll_start + 1).min(max_start)
                 } else {
@@ -1688,12 +1736,13 @@ impl Component for SearchableDropdown {
             return;
         }
         let theme = context.theme();
-        let visible = self.visible_rows();
+        let popup_bounds = self.popup(context);
+        let visible = self.popup_visible_rows(context);
         let popup = Rect::new(
-            self.bounds.x,
-            self.bounds.y + self.bounds.height,
-            self.bounds.width,
-            self.option_height * (1 + visible) as f32 * progress,
+            popup_bounds.x,
+            popup_bounds.y,
+            popup_bounds.width,
+            popup_bounds.height * progress,
         );
         painter.backdrop_blur(popup, 5.0);
         painter.rounded_rect(
@@ -1706,7 +1755,7 @@ impl Component for SearchableDropdown {
             popup.x + 1.0,
             popup.y + 1.0,
             (popup.width - 2.0).max(0.0),
-            (self.option_height * progress - 1.0).max(0.0),
+            (self.option_height.min(popup.height) - 1.0).max(0.0),
         );
         painter.rounded_rect(
             search_row,
@@ -1752,9 +1801,13 @@ impl Component for SearchableDropdown {
             };
             let row = Rect::new(
                 popup.x + 1.0,
-                popup.y + self.option_height * (1.0 + visible_row as f32),
+                popup.y
+                    + self.option_height.min(popup.height)
+                    + visible_row as f32
+                        * ((popup.height - self.option_height.min(popup.height))
+                            / visible.max(1) as f32),
                 (popup.width - 2.0).max(0.0),
-                self.option_height,
+                (popup.height - self.option_height.min(popup.height)) / visible.max(1) as f32,
             );
             if filtered_row == self.active {
                 painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
@@ -2547,6 +2600,16 @@ impl ContextMenu {
     fn visible_rows(&self) -> usize {
         self.options.len().clamp(1, 6)
     }
+    fn popup(&self, context: &UiContext) -> Rect {
+        place_popup(
+            self.bounds,
+            self.visible_rows() as f32 * self.option_height,
+            context.viewport(),
+        )
+    }
+    fn popup_visible_rows(&self, context: &UiContext) -> usize {
+        ((self.popup(context).height / self.option_height).floor() as usize).min(self.options.len())
+    }
     fn set_open(&mut self, open: bool, context: &UiContext) {
         if self.open != open {
             self.open = open;
@@ -2568,17 +2631,7 @@ impl Component for ContextMenu {
         self.id
     }
     fn bounds(&self) -> Rect {
-        Rect::new(
-            self.bounds.x,
-            self.bounds.y,
-            self.bounds.width,
-            self.bounds.height
-                + if self.open {
-                    self.visible_rows() as f32 * self.option_height
-                } else {
-                    0.0
-                },
-        )
+        self.bounds
     }
     fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
@@ -2589,15 +2642,16 @@ impl Component for ContextMenu {
     fn focusable(&self) -> bool {
         true
     }
-    fn hit_test_overlay(&self, point: Point) -> bool {
-        self.open
-            && point.x >= self.bounds.x
-            && point.x < self.bounds.x + self.bounds.width
-            && point.y >= self.bounds.y + self.bounds.height
-            && point.y
-                < self.bounds.y
-                    + self.bounds.height
-                    + self.visible_rows() as f32 * self.option_height
+    fn hit_test_overlay(&self, point: Point, context: &UiContext) -> bool {
+        self.open && self.popup(context).contains(point)
+    }
+    fn dismiss_overlay(&mut self, point: Point, context: &UiContext) -> bool {
+        if self.open && !self.popup(context).contains(point) {
+            self.set_open(false, context);
+            true
+        } else {
+            false
+        }
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         self.option_height = context.theme().option_height_for(self.size);
@@ -2610,13 +2664,10 @@ impl Component for ContextMenu {
                 true
             }
             UiEvent::PointerMoved { position } if self.open => {
-                let start_y = self.bounds.y + self.bounds.height;
-                self.hovered = if position.x >= self.bounds.x
-                    && position.x < self.bounds.x + self.bounds.width
-                    && position.y >= start_y
-                    && position.y < start_y + self.visible_rows() as f32 * self.option_height
-                {
-                    let row = ((position.y - start_y) / self.option_height).floor() as usize;
+                let popup = self.popup(context);
+                self.hovered = if popup.contains(position) {
+                    let row_height = popup.height / self.popup_visible_rows(context).max(1) as f32;
+                    let row = ((position.y - popup.y) / row_height).floor() as usize;
                     Some(self.scroll + row)
                 } else {
                     None
@@ -2633,11 +2684,12 @@ impl Component for ContextMenu {
             UiEvent::PointerDown {
                 position,
                 button: 0,
-            } if self.open && self.bounds().contains(position) => {
-                let row = ((position.y - self.bounds.y - self.bounds.height) / self.option_height)
-                    .floor() as usize;
+            } if self.open && self.popup(context).contains(position) => {
+                let popup = self.popup(context);
+                let row_height = popup.height / self.popup_visible_rows(context).max(1) as f32;
+                let row = ((position.y - popup.y) / row_height).floor() as usize;
                 let index = self.scroll + row;
-                if position.y >= self.bounds.y + self.bounds.height && index < self.options.len() {
+                if index < self.options.len() {
                     self.selected = index;
                     self.activations = self.activations.saturating_add(1);
                 }
@@ -2646,8 +2698,11 @@ impl Component for ContextMenu {
             }
             UiEvent::Scroll {
                 position, delta_y, ..
-            } if self.open && self.bounds().contains(position) => {
-                let max_scroll = self.options.len().saturating_sub(self.visible_rows());
+            } if self.open && self.popup(context).contains(position) => {
+                let max_scroll = self
+                    .options
+                    .len()
+                    .saturating_sub(self.popup_visible_rows(context).max(1));
                 self.scroll = if delta_y < 0.0 {
                     (self.scroll + 1).min(max_scroll)
                 } else {
@@ -2715,11 +2770,13 @@ impl Component for ContextMenu {
             return;
         }
         let theme = context.theme();
+        let popup_bounds = self.popup(context);
+        let visible_rows = self.popup_visible_rows(context);
         let popup = Rect::new(
-            self.bounds.x,
-            self.bounds.y + self.bounds.height,
-            self.bounds.width,
-            self.visible_rows() as f32 * self.option_height * progress,
+            popup_bounds.x,
+            popup_bounds.y,
+            popup_bounds.width,
+            popup_bounds.height * progress,
         );
         painter.backdrop_blur(popup, 5.0);
         painter.shadow(
@@ -2735,16 +2792,16 @@ impl Component for ContextMenu {
             theme.colors.border,
         );
         painter.push_clip(popup);
-        for i in 0..self.visible_rows() {
+        for i in 0..visible_rows {
             let index = self.scroll + i;
             let Some(item) = self.options.get(index) else {
                 continue;
             };
             let row = Rect::new(
                 popup.x + 1.0,
-                popup.y + i as f32 * self.option_height,
+                popup.y + i as f32 * (popup_bounds.height / visible_rows.max(1) as f32),
                 (popup.width - 2.0).max(0.0),
-                self.option_height,
+                popup_bounds.height / visible_rows.max(1) as f32,
             );
             if self.selected == index {
                 painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
@@ -2783,6 +2840,8 @@ pub struct Tooltip {
     bounds: Rect,
     text: String,
     hovered: bool,
+    focused_owner: Option<ComponentId>,
+    active: bool,
     show_after: f32,
     progress: Transition,
 }
@@ -2793,9 +2852,16 @@ impl Tooltip {
             bounds: Rect::default(),
             text: text.into(),
             hovered: false,
+            focused_owner: None,
+            active: false,
             show_after: 0.0,
             progress: Transition::new(0.0),
         }
+    }
+    /// Shows this tooltip for the keyboard focus of its owning interactive component.
+    pub fn for_focus(mut self, owner: ComponentId) -> Self {
+        self.focused_owner = Some(owner);
+        self
     }
 }
 impl Component for Tooltip {
@@ -2814,13 +2880,33 @@ impl Component for Tooltip {
     fn hit_test_visible(&self) -> bool {
         false
     }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        Some(AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::Tooltip,
+            label: self.text.clone(),
+            value: None,
+            hint: None,
+            enabled: true,
+            selected: false,
+            expanded: false,
+        })
+    }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
             UiEvent::PointerMoved { .. } => {
                 let hovered = self.bounds.contains(context.pointer());
-                if hovered && !self.hovered {
+                self.hovered = hovered;
+                hovered
+            }
+            UiEvent::Frame { .. } => {
+                let active = self.hovered
+                    || self
+                        .focused_owner
+                        .is_some_and(|owner| context.focused() == Some(owner));
+                if active && !self.active {
                     self.show_after = context.time_seconds() + 0.32;
-                } else if !hovered && self.hovered {
+                } else if !active && self.active {
                     self.progress.set_target(
                         0.0,
                         context.time_seconds(),
@@ -2828,19 +2914,20 @@ impl Component for Tooltip {
                         Easing::EaseOutCubic,
                     );
                 }
-                self.hovered = hovered;
-                hovered
-            }
-            UiEvent::Frame { .. } if self.hovered && context.time_seconds() >= self.show_after => {
-                if self.progress.target() <= 0.0 {
-                    self.progress.set_target(
-                        1.0,
-                        context.time_seconds(),
-                        0.12,
-                        Easing::EaseOutCubic,
-                    );
+                self.active = active;
+                if active && context.time_seconds() >= self.show_after {
+                    if self.progress.target() <= 0.0 {
+                        self.progress.set_target(
+                            1.0,
+                            context.time_seconds(),
+                            0.12,
+                            Easing::EaseOutCubic,
+                        );
+                    }
+                    true
+                } else {
+                    active || self.progress.value(context.time_seconds()) > 0.0
                 }
-                true
             }
             _ => false,
         }
@@ -3502,7 +3589,19 @@ mod tests {
             .unwrap()
             .is_open());
         tree.dispatch(UiEvent::PointerDown {
-            position: Point::new(20.0, 10.0 + 28.0 + 24.0),
+            position: Point::new(20.0, 18.0),
+            button: 0,
+        });
+        assert!(!tree
+            .component::<Dropdown>(ComponentId(10))
+            .unwrap()
+            .is_open());
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 18.0),
+            button: 0,
+        });
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 10.0 + 28.0 + 3.0 + 33.0),
             button: 0,
         });
         assert_eq!(
@@ -3515,6 +3614,8 @@ mod tests {
 
     #[test]
     fn context_menu_scrolls_selects_and_dismisses_with_escape() {
+        use crate::Button;
+
         let mut tree = UiTree::new(240.0, 220.0, 1.0);
         let mut menu = ContextMenu::new(
             ComponentId(38),
@@ -3522,6 +3623,9 @@ mod tests {
         );
         menu.set_bounds(Rect::new(10.0, 10.0, 138.0, 28.0));
         tree.add(None, Box::new(menu)).unwrap();
+        let mut outside = Button::new(ComponentId(39), "Outside");
+        outside.set_bounds(Rect::new(170.0, 180.0, 60.0, 28.0));
+        tree.add(None, Box::new(outside)).unwrap();
         tree.dispatch(UiEvent::PointerDown {
             position: Point::new(20.0, 20.0),
             button: 1,
@@ -3556,6 +3660,29 @@ mod tests {
             .component::<ContextMenu>(ComponentId(38))
             .unwrap()
             .is_open());
+
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(20.0, 20.0),
+            button: 1,
+        });
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(180.0, 190.0),
+            button: 0,
+        });
+        assert!(!tree
+            .component::<ContextMenu>(ComponentId(38))
+            .unwrap()
+            .is_open());
+        tree.dispatch(UiEvent::PointerUp {
+            position: Point::new(180.0, 190.0),
+            button: 0,
+        });
+        assert_eq!(
+            tree.component::<Button>(ComponentId(39))
+                .unwrap()
+                .activation_count(),
+            1
+        );
     }
 
     #[test]
@@ -3643,6 +3770,29 @@ mod tests {
             tree.component::<Slider>(ComponentId(33)).unwrap().value(),
             10.0
         );
+    }
+
+    #[test]
+    fn pointer_cancel_stops_slider_dragging() {
+        let mut slider = Slider::new(ComponentId(330), "Scale", 0.0, 100.0, 0.0);
+        slider.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+        let context = UiContext::new(220.0, 80.0, 1.0);
+        assert!(slider.handle_event(
+            UiEvent::PointerDown {
+                position: Point::new(40.0, 20.0),
+                button: 0
+            },
+            &context
+        ));
+        let before_cancel = slider.value();
+        assert!(slider.handle_event(UiEvent::PointerCancelled { button: 0 }, &context));
+        assert!(!slider.handle_event(
+            UiEvent::PointerMoved {
+                position: Point::new(180.0, 20.0)
+            },
+            &context
+        ));
+        assert_eq!(slider.value(), before_cancel);
     }
 
     #[test]
@@ -3763,5 +3913,32 @@ mod tests {
         }
         tree.paint(&mut commands);
         assert!(commands.commands().len() >= 2);
+    }
+
+    #[test]
+    fn tooltip_can_follow_keyboard_focus_and_exposes_its_label() {
+        use maple_ui_render::{CommandBuffer, DrawCommand};
+        let owner = ComponentId(380);
+        let mut tree = UiTree::new(220.0, 80.0, 1.0);
+        tree.add(None, Box::new(Switch::new(owner, "Enabled")))
+            .unwrap();
+        let mut tooltip =
+            Tooltip::new(ComponentId(381), "Toggle the selected feature").for_focus(owner);
+        tooltip.set_bounds(Rect::new(10.0, 10.0, 48.0, 28.0));
+        assert_eq!(
+            tooltip.accessibility().unwrap().role,
+            AccessibilityRole::Tooltip
+        );
+        tree.add(None, Box::new(tooltip)).unwrap();
+        assert!(tree.focus_component(owner));
+        for _ in 0..7 {
+            tree.dispatch(UiEvent::Frame { delta_seconds: 0.1 });
+        }
+        let mut commands = CommandBuffer::new();
+        tree.paint(&mut commands);
+        assert!(commands
+            .commands()
+            .iter()
+            .any(|command| matches!(command, DrawCommand::BackdropBlur { .. })));
     }
 }
