@@ -14,7 +14,17 @@ pub enum Key {
     ArrowDown,
     Home,
     End,
+    /// Deletes only the active selection; unlike Backspace it never removes adjacent text.
+    Cut,
     Other(u32),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,12 +54,26 @@ pub enum UiEvent {
         key: Key,
         shift: bool,
     },
+    KeyDownWithModifiers {
+        key: Key,
+        modifiers: Modifiers,
+    },
     KeyUp {
         key: Key,
     },
     TextInput {
         text: String,
     },
+    /// Updates an in-progress host IME composition without committing it to the value.
+    CompositionUpdate {
+        text: String,
+        cursor: usize,
+    },
+    /// Commits an IME composition. This is distinct from a preedit update so hosts may render it.
+    CompositionCommit {
+        text: String,
+    },
+    CompositionCancel,
     FocusChanged {
         focused: bool,
     },

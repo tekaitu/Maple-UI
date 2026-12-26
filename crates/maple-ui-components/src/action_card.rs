@@ -153,6 +153,16 @@ impl Component for ActionCard {
         } else {
             theme.colors.border
         };
+        if !self.disabled && hover > 0.01 {
+            let shadow_alpha =
+                (((theme.colors.shadow.0 >> 24) & 0xFF) as f32 * hover * 0.32).round() as u32;
+            painter.shadow(
+                self.bounds,
+                theme.corner_radius(1),
+                4.0,
+                Color((theme.colors.shadow.0 & 0x00FF_FFFF) | (shadow_alpha << 24)),
+            );
+        }
         painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
         let icon_size = (self.bounds.height - 18.0).clamp(16.0, 28.0);
         let icon_x = self.bounds.x + 9.0;

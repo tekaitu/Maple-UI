@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, ComponentSize, Easing, FontWeight, Painter, Rect, Size,
-    TextAlign, TextStyle, Transition, UiContext, UiEvent,
+    AccessibilityNode, AccessibilityRole, Color, Component, ComponentId, ComponentSize, Easing,
+    FontWeight, Painter, Rect, Size, TextAlign, TextStyle, Transition, UiContext, UiEvent,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,6 +165,18 @@ impl Component for Button {
     }
     fn focusable(&self) -> bool {
         !self.disabled
+    }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        Some(AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::Button,
+            label: self.label.clone(),
+            value: None,
+            hint: None,
+            enabled: !self.disabled,
+            selected: self.selected,
+            expanded: false,
+        })
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {

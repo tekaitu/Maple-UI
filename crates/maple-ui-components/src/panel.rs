@@ -9,6 +9,7 @@ pub struct Panel {
     id: ComponentId,
     bounds: Rect,
     title: String,
+    blur_radius: f32,
 }
 impl Panel {
     pub fn new(id: ComponentId, title: impl Into<String>) -> Self {
@@ -16,10 +17,20 @@ impl Panel {
             id,
             bounds: Rect::default(),
             title: title.into(),
+            blur_radius: 0.0,
         }
     }
     pub fn title(&self) -> &str {
         &self.title
+    }
+    /// Enables host backdrop blur beneath this panel. A zero radius keeps the fast solid surface.
+    pub fn with_backdrop_blur(mut self, radius: f32) -> Self {
+        self.blur_radius = if radius.is_finite() {
+            radius.clamp(0.0, 32.0)
+        } else {
+            0.0
+        };
+        self
     }
 }
 impl Component for Panel {
@@ -41,12 +52,17 @@ impl Component for Panel {
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
         let theme = context.theme();
         let colors = theme.colors;
-        painter.rounded_rect(
-            self.bounds,
-            theme.corner_radius(2),
-            colors.surface,
-            colors.border,
-        );
+        if self.blur_radius > 0.0 {
+            painter.backdrop_blur(self.bounds, self.blur_radius);
+        }
+        painter.shadow(self.bounds, theme.corner_radius(2), 8.0, colors.shadow);
+        let fill = if self.blur_radius > 0.0 {
+            let alpha = ((colors.surface.0 >> 24) as f32 * 0.92).round() as u32;
+            maple_ui_core::Color((colors.surface.0 & 0x00FF_FFFF) | (alpha << 24))
+        } else {
+            colors.surface
+        };
+        painter.rounded_rect(self.bounds, theme.corner_radius(2), fill, colors.border);
         painter.styled_text(
             &self.title,
             self.bounds.x + theme.spacing(2),
@@ -70,5 +86,31 @@ impl Component for Panel {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maple_ui_render::{CommandBuffer, DrawCommand};
+
+    #[test]
+    fn panel_paints_elevation_before_its_surface() {
+        let mut panel = Panel::new(ComponentId(1), "Surface");
+        panel.set_bounds(Rect::new(10.0, 12.0, 180.0, 96.0));
+        let mut commands = CommandBuffer::new();
+        panel.paint(&mut commands, &UiContext::new(240.0, 160.0, 1.0));
+
+        assert!(matches!(
+            commands.commands().first(),
+            Some(DrawCommand::Shadow { rect, spread, color, .. })
+                if *rect == panel.bounds()
+                    && *spread == 8.0
+                    && *color == maple_ui_core::Theme::default().colors.shadow
+        ));
+        assert!(matches!(
+            commands.commands().get(1),
+            Some(DrawCommand::RoundedRect { rect, .. }) if *rect == panel.bounds()
+        ));
     }
 }

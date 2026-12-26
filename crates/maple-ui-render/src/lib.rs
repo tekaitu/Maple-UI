@@ -1,7 +1,9 @@
 //! Backend-replaceable rendering commands and compact transport encoding.
 //! Host adapters consume this stream; no windowing or graphics API is linked here.
 
-use maple_ui_core::{Color, FontWeight, Painter, Rect, TextAlign, TextSize, TextStyle};
+use maple_ui_core::{
+    Color, FontWeight, GradientAxis, GradientStop, Painter, Rect, TextAlign, TextSize, TextStyle,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawCommand {
@@ -10,6 +12,27 @@ pub enum DrawCommand {
         radius: f32,
         fill: Color,
         border: Color,
+    },
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        spread: f32,
+        color: Color,
+    },
+    Gradient {
+        rect: Rect,
+        start: Color,
+        end: Color,
+        axis: GradientAxis,
+    },
+    LinearGradient {
+        rect: Rect,
+        stops: Vec<GradientStop>,
+        axis: GradientAxis,
+    },
+    BackdropBlur {
+        rect: Rect,
+        radius: f32,
     },
     Icon {
         id: u32,
@@ -68,6 +91,51 @@ impl CommandBuffer {
                     put_f32(&mut out, *radius);
                     put_u32(&mut out, fill.0);
                     put_u32(&mut out, border.0);
+                }
+                DrawCommand::Shadow {
+                    rect,
+                    radius,
+                    spread,
+                    color,
+                } => {
+                    out.push(7);
+                    put_rect(&mut out, *rect);
+                    put_f32(&mut out, *radius);
+                    put_f32(&mut out, *spread);
+                    put_u32(&mut out, color.0);
+                }
+                DrawCommand::Gradient {
+                    rect,
+                    start,
+                    end,
+                    axis,
+                } => {
+                    out.push(8);
+                    put_rect(&mut out, *rect);
+                    put_u32(&mut out, start.0);
+                    put_u32(&mut out, end.0);
+                    out.push(match axis {
+                        GradientAxis::Horizontal => 0,
+                        GradientAxis::Vertical => 1,
+                    });
+                }
+                DrawCommand::LinearGradient { rect, stops, axis } => {
+                    out.push(10);
+                    put_rect(&mut out, *rect);
+                    out.push(match axis {
+                        GradientAxis::Horizontal => 0,
+                        GradientAxis::Vertical => 1,
+                    });
+                    out.push(stops.len() as u8);
+                    for stop in stops {
+                        put_f32(&mut out, stop.position);
+                        put_u32(&mut out, stop.color.0);
+                    }
+                }
+                DrawCommand::BackdropBlur { rect, radius } => {
+                    out.push(9);
+                    put_rect(&mut out, *rect);
+                    put_f32(&mut out, *radius);
                 }
                 DrawCommand::Icon { id, rect, color } => {
                     out.push(6);
@@ -142,6 +210,71 @@ impl Painter for CommandBuffer {
                 fill,
                 border,
             });
+        }
+    }
+
+    fn shadow(&mut self, rect: Rect, radius: f32, spread: f32, color: Color) {
+        let finite_geometry = [rect.x, rect.y, rect.width, rect.height, radius, spread]
+            .into_iter()
+            .all(f32::is_finite);
+        if finite_geometry
+            && !rect.is_empty()
+            && radius >= 0.0
+            && (0.0..=64.0).contains(&spread)
+            && color.0 >> 24 != 0
+        {
+            self.commands.push(DrawCommand::Shadow {
+                rect,
+                radius: radius.max(0.0),
+                spread,
+                color,
+            });
+        }
+    }
+
+    fn gradient(&mut self, rect: Rect, start: Color, end: Color, axis: GradientAxis) {
+        let finite_geometry = [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f32::is_finite);
+        if finite_geometry && !rect.is_empty() {
+            self.commands.push(DrawCommand::Gradient {
+                rect,
+                start,
+                end,
+                axis,
+            });
+        }
+    }
+
+    fn linear_gradient(&mut self, rect: Rect, stops: &[GradientStop], axis: GradientAxis) {
+        let finite_geometry = [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f32::is_finite);
+        let valid_stops = (2..=8).contains(&stops.len())
+            && stops
+                .iter()
+                .all(|stop| stop.position.is_finite() && (0.0..=1.0).contains(&stop.position))
+            && stops
+                .windows(2)
+                .all(|pair| pair[0].position <= pair[1].position);
+        if finite_geometry && !rect.is_empty() && valid_stops {
+            self.commands.push(DrawCommand::LinearGradient {
+                rect,
+                stops: stops.to_vec(),
+                axis,
+            });
+        }
+    }
+
+    fn backdrop_blur(&mut self, rect: Rect, radius: f32) {
+        if [rect.x, rect.y, rect.width, rect.height, radius]
+            .into_iter()
+            .all(f32::is_finite)
+            && !rect.is_empty()
+            && (0.5..=32.0).contains(&radius)
+        {
+            self.commands
+                .push(DrawCommand::BackdropBlur { rect, radius });
         }
     }
 
@@ -230,5 +363,102 @@ mod tests {
         assert_eq!(&encoded[5..9], &1.0_f32.to_le_bytes());
         assert_eq!(encoded[33], 2);
         assert!(encoded.windows(5).any(|window| window == b"Maple"));
+    }
+
+    #[test]
+    fn shadow_command_uses_additive_wire_id_and_preserves_parameters() {
+        let mut commands = CommandBuffer::new();
+        commands.shadow(Rect::new(2.0, 3.0, 40.0, 20.0), 6.0, 8.0, Color(0x52000000));
+        let encoded = commands.encode();
+        assert_eq!(&encoded[0..4], &1_u32.to_le_bytes());
+        assert_eq!(encoded[4], 7);
+        assert_eq!(
+            &encoded[5..21],
+            &[2.0_f32, 3.0, 40.0, 20.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(&encoded[21..25], &6.0_f32.to_le_bytes());
+        assert_eq!(&encoded[25..29], &8.0_f32.to_le_bytes());
+        assert_eq!(&encoded[29..33], &0x52000000_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn invalid_shadow_geometry_is_not_emitted() {
+        let mut commands = CommandBuffer::new();
+        commands.shadow(
+            Rect::new(f32::NAN, 3.0, 40.0, 20.0),
+            6.0,
+            8.0,
+            Color(0x52000000),
+        );
+        commands.shadow(
+            Rect::new(2.0, 3.0, 40.0, 20.0),
+            6.0,
+            65.0,
+            Color(0x52000000),
+        );
+        commands.shadow(Rect::new(2.0, 3.0, 40.0, 20.0), 6.0, 8.0, Color(0));
+        assert!(commands.commands().is_empty());
+    }
+
+    #[test]
+    fn gradient_command_preserves_axis_and_alpha_stops() {
+        let mut commands = CommandBuffer::new();
+        commands.gradient(
+            Rect::new(4.0, 5.0, 40.0, 2.0),
+            Color(0x66E25303),
+            Color(0x00E25303),
+            GradientAxis::Horizontal,
+        );
+        let encoded = commands.encode();
+        assert_eq!(encoded[4], 8);
+        assert_eq!(&encoded[21..25], &0x66E25303_u32.to_le_bytes());
+        assert_eq!(&encoded[25..29], &0x00E25303_u32.to_le_bytes());
+        assert_eq!(encoded[29], 0);
+    }
+
+    #[test]
+    fn multi_stop_gradient_and_region_blur_are_encoded() {
+        let mut commands = CommandBuffer::new();
+        commands.linear_gradient(
+            Rect::new(2.0, 3.0, 40.0, 12.0),
+            &[
+                GradientStop::new(0.0, Color(0x00E25303)),
+                GradientStop::new(0.35, Color(0xAAE25303)),
+                GradientStop::new(1.0, Color(0xFF1B1F25)),
+            ],
+            GradientAxis::Horizontal,
+        );
+        commands.backdrop_blur(Rect::new(4.0, 5.0, 30.0, 16.0), 7.5);
+
+        assert!(matches!(
+            commands.commands().first(),
+            Some(DrawCommand::LinearGradient { stops, axis: GradientAxis::Horizontal, .. })
+                if stops.len() == 3 && stops[1].position == 0.35
+        ));
+        assert!(matches!(
+            commands.commands().get(1),
+            Some(DrawCommand::BackdropBlur { radius, .. }) if *radius == 7.5
+        ));
+        let encoded = commands.encode();
+        assert!(encoded.contains(&10));
+        assert!(encoded.contains(&9));
+    }
+
+    #[test]
+    fn invalid_gradient_stops_and_blur_radii_are_ignored() {
+        let mut commands = CommandBuffer::new();
+        commands.linear_gradient(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            &[
+                GradientStop::new(0.7, Color(1)),
+                GradientStop::new(0.2, Color(2)),
+            ],
+            GradientAxis::Vertical,
+        );
+        commands.backdrop_blur(Rect::new(0.0, 0.0, 10.0, 10.0), f32::NAN);
+        assert!(commands.commands().is_empty());
     }
 }

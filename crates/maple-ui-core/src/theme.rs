@@ -65,6 +65,8 @@ pub struct ThemePalette {
     pub selected: Color,
     pub disabled: Color,
     pub danger: Color,
+    /// Default low-elevation shadow tint. Hosts should preserve its alpha.
+    pub shadow: Color,
 }
 
 /// Theme tokens shared by components; the default is Maple Graphite with Maple orange.
@@ -97,6 +99,7 @@ impl Theme {
                 selected: Color(0xFF56311F),
                 disabled: Color(0xFF4A4D52),
                 danger: Color(0xFFE24B4B),
+                shadow: Color(0x52000000),
             },
             spacing: [4.0, 8.0, 12.0, 16.0, 24.0],
             radius: [4.0, 8.0, 12.0],
