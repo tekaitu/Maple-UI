@@ -3,6 +3,7 @@
 
 use maple_ui_core::{
     Color, FontWeight, GradientAxis, GradientStop, Painter, Rect, TextAlign, TextSize, TextStyle,
+    TextureHandle,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +39,11 @@ pub enum DrawCommand {
         id: u32,
         rect: Rect,
         color: Color,
+    },
+    Texture {
+        handle: TextureHandle,
+        rect: Rect,
+        tint: Color,
     },
     Text {
         value: String,
@@ -142,6 +148,12 @@ impl CommandBuffer {
                     put_u32(&mut out, *id);
                     put_rect(&mut out, *rect);
                     put_u32(&mut out, color.0);
+                }
+                DrawCommand::Texture { handle, rect, tint } => {
+                    out.push(11);
+                    put_u32(&mut out, handle.0);
+                    put_rect(&mut out, *rect);
+                    put_u32(&mut out, tint.0);
                 }
                 DrawCommand::Text {
                     value,
@@ -280,6 +292,18 @@ impl Painter for CommandBuffer {
 
     fn icon(&mut self, id: u32, rect: Rect, color: Color) {
         self.commands.push(DrawCommand::Icon { id, rect, color });
+    }
+
+    fn texture(&mut self, handle: TextureHandle, rect: Rect, tint: Color) {
+        if handle.0 != 0
+            && [rect.x, rect.y, rect.width, rect.height]
+                .into_iter()
+                .all(f32::is_finite)
+            && !rect.is_empty()
+        {
+            self.commands
+                .push(DrawCommand::Texture { handle, rect, tint });
+        }
     }
 
     fn text(
@@ -459,6 +483,49 @@ mod tests {
             GradientAxis::Vertical,
         );
         commands.backdrop_blur(Rect::new(0.0, 0.0, 10.0, 10.0), f32::NAN);
+        assert!(commands.commands().is_empty());
+    }
+
+    #[test]
+    fn texture_command_encodes_host_handle_and_tint() {
+        let mut commands = CommandBuffer::new();
+        commands.texture(
+            TextureHandle(9),
+            Rect::new(1.0, 2.0, 16.0, 20.0),
+            Color(0x80_FF_FF_FF),
+        );
+        let encoded = commands.encode();
+        assert_eq!(&encoded[..4], &1_u32.to_le_bytes());
+        assert_eq!(encoded[4], 11);
+        assert_eq!(&encoded[5..9], &9_u32.to_le_bytes());
+        assert_eq!(
+            &encoded[9..25],
+            &[1.0_f32, 2.0, 16.0, 20.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(&encoded[25..29], &0x80_FF_FF_FF_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn invalid_texture_handles_or_geometry_are_ignored() {
+        let mut commands = CommandBuffer::new();
+        commands.texture(
+            TextureHandle(0),
+            Rect::new(0.0, 0.0, 8.0, 8.0),
+            Color(0xFFFF_FFFF),
+        );
+        commands.texture(
+            TextureHandle(1),
+            Rect::new(f32::NAN, 0.0, 8.0, 8.0),
+            Color(0xFFFF_FFFF),
+        );
+        commands.texture(
+            TextureHandle(1),
+            Rect::new(0.0, 0.0, 0.0, 8.0),
+            Color(0xFFFF_FFFF),
+        );
         assert!(commands.commands().is_empty());
     }
 }

@@ -14,9 +14,12 @@ use jni::{
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
-    ActionCard, Button, ButtonStyle, Checkbox, Container, ContextMenu, Dialog, Dropdown,
-    HudWidgetRow, IconButton, InfoRow, Panel, ScrollList, SearchField, SearchableDropdown,
-    SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField, Tooltip,
+    ActionCard, Breadcrumbs, Button, ButtonStyle, Checkbox, ColorPicker, Container, ContextMenu,
+    Dialog, Divider, Dropdown, EmptyState, ExpandableSection, HudWidgetRow, Icon, IconButton,
+    Image, InfoRow, KeyChord, KeybindCapture, LoadingIndicator, NavigationItem, NavigationList,
+    Panel, ProgressBar, RadioGroup, ScrollList, SearchField, SearchableDropdown,
+    SearchableMultiSelect, SectionHeader, SegmentedControl, SelectionRow, Slider, StatusLabel,
+    Switch, Tabs, TextField, ToastCenter, ToastTone, Tooltip, VirtualList,
 };
 use maple_ui_core::{
     Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
@@ -70,6 +73,22 @@ const STATUS_LABEL: ComponentId = ComponentId(53);
 const SUBTLE_BUTTON: ComponentId = ComponentId(54);
 const VARIANT_ROW_CONTINUED: ComponentId = ComponentId(55);
 const SEARCH_OPTIONS_ROW: ComponentId = ComponentId(56);
+const KEYBIND: ComponentId = ComponentId(60);
+const PROGRESS: ComponentId = ComponentId(61);
+const LOADING: ComponentId = ComponentId(62);
+const MULTI_SELECT: ComponentId = ComponentId(63);
+const RADIO_GROUP: ComponentId = ComponentId(64);
+const SEGMENTS: ComponentId = ComponentId(65);
+const BREADCRUMBS: ComponentId = ComponentId(66);
+const COLOR_PICKER: ComponentId = ComponentId(67);
+const EXPANDABLE: ComponentId = ComponentId(68);
+const VIRTUAL_LIST: ComponentId = ComponentId(69);
+const NAVIGATION_LIST: ComponentId = ComponentId(70);
+const EMPTY_STATE: ComponentId = ComponentId(71);
+const SECTION_HEADER: ComponentId = ComponentId(72);
+const DIVIDER: ComponentId = ComponentId(73);
+const GLYPH_ICON: ComponentId = ComponentId(74);
+const MAPLE_IMAGE: ComponentId = ComponentId(75);
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -160,6 +179,7 @@ struct Session {
     seen_actions: HashMap<ComponentId, u32>,
     pending_actions: VecDeque<i32>,
     dialog_scope: bool,
+    toasts: ToastCenter,
 }
 
 struct DashboardData {
@@ -646,7 +666,246 @@ impl Session {
             },
         );
 
-        let mut row_ids = vec![2_u64, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51];
+        Self::add_row(&mut tree, 80, 38.0);
+        let mut keybind = KeybindCapture::new(KEYBIND, "Open map")
+            .with_chord(KeyChord::new(77, Modifiers::default()));
+        keybind.set_conflicts([(
+            String::from("Chat"),
+            KeyChord::new(84, Modifiers::default()),
+        )]);
+        tree.add(Some(ComponentId(80)), Box::new(keybind)).unwrap();
+        tree.add(
+            Some(ComponentId(80)),
+            Box::new(ProgressBar::new(PROGRESS, "Asset install", 0.64)),
+        )
+        .unwrap();
+        for id in [KEYBIND, PROGRESS] {
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(34.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        Self::add_row(&mut tree, 81, 34.0);
+        tree.add(
+            Some(ComponentId(81)),
+            Box::new(SearchableMultiSelect::new(
+                MULTI_SELECT,
+                ["Graphite", "Forest", "Ocean", "Sunset", "Dusk", "Dawn"],
+            )),
+        )
+        .unwrap();
+        tree.add(
+            Some(ComponentId(81)),
+            Box::new(
+                RadioGroup::new(RADIO_GROUP, ["Off", "Auto", "On"])
+                    .with_axis(maple_ui_core::Axis::Horizontal),
+            ),
+        )
+        .unwrap();
+        for id in [MULTI_SELECT, RADIO_GROUP] {
+            tree.set_layout_item(
+                id,
+                LayoutItem {
+                    width: Dimension::Fill(1.0),
+                    height: Dimension::Fixed(32.0),
+                    ..LayoutItem::default()
+                },
+            );
+        }
+
+        Self::add_row(&mut tree, 82, 30.0);
+        tree.add(
+            Some(ComponentId(82)),
+            Box::new(SegmentedControl::new(SEGMENTS, ["All", "New", "Saved"])),
+        )
+        .unwrap();
+        tree.add(
+            Some(ComponentId(82)),
+            Box::new(Breadcrumbs::new(BREADCRUMBS, ["Settings", "HUD", "FPS"])),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            SEGMENTS,
+            LayoutItem {
+                width: Dimension::Fixed(186.0),
+                height: Dimension::Fixed(28.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_layout_item(
+            BREADCRUMBS,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(28.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        Self::add_row(&mut tree, 83, 138.0);
+        tree.add(
+            Some(ComponentId(83)),
+            Box::new(ColorPicker::new(
+                COLOR_PICKER,
+                maple_ui_core::Color(0xFFE25303),
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            COLOR_PICKER,
+            LayoutItem {
+                width: Dimension::Fixed(204.0),
+                height: Dimension::Fixed(132.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        tree.add(
+            Some(ROOT),
+            Box::new(
+                SectionHeader::new(SECTION_HEADER, "Expandable settings")
+                    .with_subtitle("Reusable content and layout primitives"),
+            ),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            SECTION_HEADER,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(32.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.add(Some(ROOT), Box::new(ExpandableSection::new(
+            EXPANDABLE, "Advanced options", "Expand or collapse this section with Enter, Space, or a click. Its measured height updates the surrounding layout.",
+        ))).unwrap();
+        tree.set_layout_item(
+            EXPANDABLE,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        tree.add(
+            Some(ROOT),
+            Box::new(VirtualList::new(
+                VIRTUAL_LIST,
+                (0..500).map(|index| format!("Virtual item {index:03}")),
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            VIRTUAL_LIST,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(108.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.add(
+            Some(ROOT),
+            Box::new(NavigationList::new(
+                NAVIGATION_LIST,
+                [
+                    NavigationItem::new("Overview").with_icon(0),
+                    NavigationItem::new("Controls").with_icon(1),
+                    NavigationItem::new("Unavailable").disabled(),
+                ],
+            )),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            NAVIGATION_LIST,
+            LayoutItem {
+                width: Dimension::Fixed(220.0),
+                height: Dimension::Fixed(92.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.add(
+            Some(ROOT),
+            Box::new(
+                EmptyState::new(
+                    EMPTY_STATE,
+                    "No matching items",
+                    "An empty state with a keyboard-accessible action.",
+                )
+                .with_icon(3)
+                .with_action("Clear search"),
+            ),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            EMPTY_STATE,
+            LayoutItem {
+                width: Dimension::Fixed(240.0),
+                height: Dimension::Fixed(96.0),
+                ..LayoutItem::default()
+            },
+        );
+        Self::add_row(&mut tree, 87, 70.0);
+        tree.add(
+            Some(ComponentId(87)),
+            Box::new(Icon::new(GLYPH_ICON, 0, "Maple glyph")),
+        )
+        .unwrap();
+        tree.add(
+            Some(ComponentId(87)),
+            Box::new(Image::new(
+                MAPLE_IMAGE,
+                maple_ui_core::TextureHandle(1),
+                "Maple leaf brand asset",
+            )),
+        )
+        .unwrap();
+        tree.add(Some(ComponentId(87)), Box::new(Divider::vertical(DIVIDER)))
+            .unwrap();
+        tree.set_layout_item(
+            GLYPH_ICON,
+            LayoutItem {
+                width: Dimension::Fixed(28.0),
+                height: Dimension::Fixed(28.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_layout_item(
+            MAPLE_IMAGE,
+            LayoutItem {
+                width: Dimension::Fixed(64.0),
+                height: Dimension::Fixed(64.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.set_layout_item(
+            DIVIDER,
+            LayoutItem {
+                width: Dimension::Fixed(1.0),
+                height: Dimension::Fixed(48.0),
+                ..LayoutItem::default()
+            },
+        );
+        tree.add(
+            Some(ROOT),
+            Box::new(LoadingIndicator::new(LOADING, "Loading cosmetic catalog")),
+        )
+        .unwrap();
+        tree.set_layout_item(
+            LOADING,
+            LayoutItem {
+                width: Dimension::Fill(1.0),
+                height: Dimension::Fixed(32.0),
+                ..LayoutItem::default()
+            },
+        );
+
+        let mut row_ids = vec![
+            2_u64, 7, 10, 13, 18, 22, 25, 29, 36, 40, 51, 80, 81, 82, 83, 87,
+        ];
         if compact_showcase {
             row_ids.push(VARIANT_ROW_CONTINUED.0);
             row_ids.push(SEARCH_OPTIONS_ROW.0);
@@ -672,7 +931,10 @@ impl Session {
                                 30.0
                             }
                         }
-                        10 => 34.0,
+                        10 | 80 | 81 => 34.0,
+                        82 => 30.0,
+                        83 => 138.0,
+                        87 => 70.0,
                         25 => 40.0,
                         29 | 55 => 34.0,
                         56 => 28.0,
@@ -693,6 +955,16 @@ impl Session {
             "This overlay is rendered by the shared component API.",
         );
         dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        let mut toasts = ToastCenter::new(ComponentId(90));
+        toasts.set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
+        for (tone, title, body) in [
+            (ToastTone::Success, "Success", "Component library ready"),
+            (ToastTone::Info, "Information", "Click a notice to dismiss"),
+            (ToastTone::Warning, "Warning", "Review the disabled example"),
+            (ToastTone::Error, "Error", "Example validation message"),
+        ] {
+            toasts.push(tone, title, body, 30.0);
+        }
         Self {
             tree,
             commands: CommandBuffer::new(),
@@ -702,6 +974,7 @@ impl Session {
             seen_actions: HashMap::new(),
             pending_actions: VecDeque::new(),
             dialog_scope: false,
+            toasts,
         }
     }
 
@@ -998,6 +1271,8 @@ impl Session {
         tree.layout();
         let mut dialog = Dialog::new(ComponentId(199), "Maple", "");
         dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        let mut toasts = ToastCenter::new(ComponentId(90));
+        toasts.set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
         Self {
             tree,
             commands: CommandBuffer::new(),
@@ -1007,6 +1282,7 @@ impl Session {
             seen_actions,
             pending_actions: VecDeque::new(),
             dialog_scope: false,
+            toasts,
         }
     }
 
@@ -1034,9 +1310,13 @@ impl Session {
             scale_factor: scale,
         });
         self.dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        self.toasts
+            .set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
     }
     fn frame(&mut self, delta_seconds: f32) {
         self.tree.dispatch(UiEvent::Frame { delta_seconds });
+        self.toasts
+            .handle_event(UiEvent::Frame { delta_seconds }, self.tree.context());
         self.dialog
             .handle_event(UiEvent::Frame { delta_seconds }, self.tree.context());
         if self.dialog_scope && !self.dialog.is_open() {
@@ -1073,9 +1353,22 @@ impl Session {
         if self.dialog.is_open() {
             self.dialog.paint(&mut self.commands, self.tree.context());
         }
+        self.toasts
+            .paint_overlay(&mut self.commands, self.tree.context());
         self.commands.encode()
     }
     fn mouse(&mut self, x: f32, y: f32, button: u8, pressed: bool) -> bool {
+        if pressed
+            && self.toasts.handle_event(
+                UiEvent::PointerDown {
+                    position: Point::new(x, y),
+                    button,
+                },
+                self.tree.context(),
+            )
+        {
+            return true;
+        }
         if self.dialog.is_open() {
             let event = if pressed {
                 UiEvent::PointerDown {
@@ -1223,6 +1516,15 @@ impl Session {
                     maple_ui_core::AccessibilityRole::Menu => "Menu",
                     maple_ui_core::AccessibilityRole::Dialog => "Dialog",
                     maple_ui_core::AccessibilityRole::Tooltip => "Tooltip",
+                    maple_ui_core::AccessibilityRole::RadioGroup => "Radio group",
+                    maple_ui_core::AccessibilityRole::ColorPicker => "Color picker",
+                    maple_ui_core::AccessibilityRole::Progress => "Progress",
+                    maple_ui_core::AccessibilityRole::Navigation => "Navigation",
+                    maple_ui_core::AccessibilityRole::Breadcrumb => "Breadcrumb",
+                    maple_ui_core::AccessibilityRole::Separator => "Separator",
+                    maple_ui_core::AccessibilityRole::Image => "Image",
+                    maple_ui_core::AccessibilityRole::Alert => "Notification",
+                    maple_ui_core::AccessibilityRole::Group => "Group",
                     maple_ui_core::AccessibilityRole::Generic => "Control",
                 };
                 format!("{role}. {}. {}", node.label, node.value.unwrap_or_default())
@@ -1752,6 +2054,55 @@ mod tests {
             .component::<ContextMenu>(CONTEXT_MENU)
             .is_some());
         assert!(session.tree.component::<Tooltip>(TOOLTIP).is_some());
+        assert!(session.tree.component::<KeybindCapture>(KEYBIND).is_some());
+        assert!(session
+            .tree
+            .component::<ColorPicker>(COLOR_PICKER)
+            .is_some());
+        assert!(session.tree.component::<ProgressBar>(PROGRESS).is_some());
+        assert!(session
+            .tree
+            .component::<LoadingIndicator>(LOADING)
+            .is_some());
+        assert!(session
+            .tree
+            .component::<SearchableMultiSelect>(MULTI_SELECT)
+            .is_some());
+        assert!(session.tree.component::<RadioGroup>(RADIO_GROUP).is_some());
+        assert!(session
+            .tree
+            .component::<SegmentedControl>(SEGMENTS)
+            .is_some());
+        assert!(session
+            .tree
+            .component::<ExpandableSection>(EXPANDABLE)
+            .is_some());
+        assert!(session
+            .tree
+            .component::<VirtualList>(VIRTUAL_LIST)
+            .is_some());
+        assert!(session
+            .tree
+            .component::<NavigationList>(NAVIGATION_LIST)
+            .is_some());
+        assert!(session.tree.component::<Breadcrumbs>(BREADCRUMBS).is_some());
+        assert!(session.tree.component::<EmptyState>(EMPTY_STATE).is_some());
+        assert!(session
+            .tree
+            .component::<SectionHeader>(SECTION_HEADER)
+            .is_some());
+        assert!(session.tree.component::<Divider>(DIVIDER).is_some());
+        assert!(session.tree.component::<Image>(MAPLE_IMAGE).is_some());
+        assert_eq!(session.toasts.len(), 4);
+        session.render(0.0, 0.0);
+        assert!(
+            session
+                .commands
+                .commands()
+                .iter()
+                .any(|command| matches!(command, maple_ui_render::DrawCommand::Texture { .. })),
+            "image component must emit a texture command"
+        );
         assert_eq!(
             session
                 .tree
@@ -1783,12 +2134,8 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(session.mouse(dropdown.x + 4.0, dropdown.y + 4.0, 0, true));
-        assert!(session.mouse(
-            dropdown.x + 4.0,
-            dropdown.y + dropdown.height + 24.0,
-            0,
-            true
-        ));
+        // Arrow navigation exercises the popup state without assuming it opens above or below.
+        assert!(session.key(264, true, false));
         assert_eq!(
             session
                 .tree
@@ -1808,6 +2155,99 @@ mod tests {
         assert!(session.tree.scroll_offset(ROOT).unwrap() > 0.0);
         session.resize(480.0, 270.0, 4.0);
         assert!(session.render(0.0, 0.0).len() > 100);
+    }
+
+    #[test]
+    fn keybind_multi_select_and_segmented_controls_route_real_input() {
+        let mut session = Session::new(640.0, 360.0, 2.0);
+        let keybind = session
+            .tree
+            .component::<KeybindCapture>(KEYBIND)
+            .unwrap()
+            .bounds();
+        let amount = ((keybind.y - 175.0).max(0.0) / 18.0).ceil();
+        if amount > 0.0 {
+            session.scroll(140.0, 150.0, 0.0, -amount);
+        }
+        let keybind = session
+            .tree
+            .component::<KeybindCapture>(KEYBIND)
+            .unwrap()
+            .bounds();
+        assert!(session.mouse(keybind.x + 3.0, keybind.y + 3.0, 0, true));
+        assert!(session.key_with_modifiers(
+            77,
+            true,
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            }
+        ));
+        assert_eq!(
+            session
+                .tree
+                .component::<KeybindCapture>(KEYBIND)
+                .unwrap()
+                .chord(),
+            Some(KeyChord::new(
+                77,
+                Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                }
+            ))
+        );
+
+        let segments = session
+            .tree
+            .component::<SegmentedControl>(SEGMENTS)
+            .unwrap()
+            .bounds();
+        let amount = ((segments.y - 175.0).max(0.0) / 18.0).ceil();
+        if amount > 0.0 {
+            session.scroll(140.0, 150.0, 0.0, -amount);
+        }
+        let segments = session
+            .tree
+            .component::<SegmentedControl>(SEGMENTS)
+            .unwrap()
+            .bounds();
+        assert!(session.mouse(
+            segments.x + segments.width * 0.85,
+            segments.y + 4.0,
+            0,
+            true
+        ));
+        assert_eq!(
+            session
+                .tree
+                .component::<SegmentedControl>(SEGMENTS)
+                .unwrap()
+                .selected_index(),
+            Some(2)
+        );
+
+        let multi = session
+            .tree
+            .component::<SearchableMultiSelect>(MULTI_SELECT)
+            .unwrap()
+            .bounds();
+        let amount = ((multi.y - 175.0).max(0.0) / 18.0).ceil();
+        if amount > 0.0 {
+            session.scroll(140.0, 150.0, 0.0, -amount);
+        }
+        let multi = session
+            .tree
+            .component::<SearchableMultiSelect>(MULTI_SELECT)
+            .unwrap()
+            .bounds();
+        assert!(session.mouse(multi.x + 4.0, multi.y + 4.0, 0, true));
+        assert!(session.text("Forest".into()));
+        let selection = session
+            .tree
+            .component::<SearchableMultiSelect>(MULTI_SELECT)
+            .unwrap();
+        assert_eq!(selection.query(), "Forest");
     }
 
     #[test]

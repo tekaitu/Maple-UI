@@ -45,6 +45,10 @@ pub enum UiEvent {
         position: Point,
         button: u8,
     },
+    /// Cancels an active pointer gesture, for example when the host window loses focus.
+    PointerCancelled {
+        button: u8,
+    },
     Scroll {
         position: Point,
         delta_x: f32,

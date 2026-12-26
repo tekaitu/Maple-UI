@@ -280,13 +280,23 @@ impl UiTree {
         self.node(id)?.component.as_any().downcast_ref()
     }
 
+    fn dismiss_overlays_at(&mut self, position: Point) -> bool {
+        let context = &self.context;
+        let mut dismissed = false;
+        for node in &mut self.nodes {
+            dismissed |= node.component.dismiss_overlay(position, context);
+        }
+        dismissed
+    }
+
     pub fn dispatch(&mut self, event: UiEvent) -> bool {
-        match event {
+        let handled = match event {
             UiEvent::Resize {
                 width,
                 height,
                 scale_factor,
             } => {
+                self.cancel_pointer_captures();
                 self.context.resize(width, height, scale_factor);
                 self.scrollbar_drag = None;
                 self.layout_dirty = true;
@@ -304,10 +314,15 @@ impl UiTree {
             UiEvent::PointerMoved { position } => {
                 self.context.move_pointer(position);
                 let dragging = self.update_scrollbar_drag(position);
-                self.broadcast(UiEvent::PointerMoved { position }) || dragging
+                if let Some(captured) = self.pointer_capture.values().next().copied() {
+                    self.dispatch_bubble(captured, UiEvent::PointerMoved { position }) || dragging
+                } else {
+                    self.broadcast(UiEvent::PointerMoved { position }) || dragging
+                }
             }
             UiEvent::PointerDown { position, button } => {
                 self.context.move_pointer(position);
+                let dismissed_overlay = self.dismiss_overlays_at(position);
                 if button == 0 && self.begin_scrollbar_drag(position) {
                     return true;
                 }
@@ -329,9 +344,10 @@ impl UiTree {
                 });
                 if let Some(handler) = handled {
                     self.pointer_capture.insert(button, handler);
+                    self.relayout_if_requested(handler);
                     true
                 } else {
-                    false
+                    dismissed_overlay
                 }
             }
             UiEvent::PointerUp { position, button } => {
@@ -345,6 +361,12 @@ impl UiTree {
                 let target = captured.or_else(|| self.hit_target(position));
                 target.is_some_and(|id| {
                     self.dispatch_bubble(id, UiEvent::PointerUp { position, button })
+                })
+            }
+            UiEvent::PointerCancelled { button } => {
+                let captured = self.pointer_capture.remove(&button);
+                captured.is_some_and(|id| {
+                    self.dispatch_bubble(id, UiEvent::PointerCancelled { button })
                 })
             }
             UiEvent::Scroll {
@@ -379,14 +401,28 @@ impl UiTree {
                 modifiers,
             } => self.move_focus(modifiers.shift),
             UiEvent::KeyDownWithModifiers { key, modifiers } => {
-                self.context.focused().is_some_and(|id| {
-                    self.dispatch_bubble(id, UiEvent::KeyDownWithModifiers { key, modifiers })
-                })
+                let Some(id) = self.context.focused() else {
+                    return false;
+                };
+                let Some(handler) =
+                    self.dispatch_bubble_to(id, UiEvent::KeyDownWithModifiers { key, modifiers })
+                else {
+                    return false;
+                };
+                self.relayout_if_requested(handler);
+                true
             }
-            UiEvent::KeyDown { key, shift } => self
-                .context
-                .focused()
-                .is_some_and(|id| self.dispatch_bubble(id, UiEvent::KeyDown { key, shift })),
+            UiEvent::KeyDown { key, shift } => {
+                let Some(id) = self.context.focused() else {
+                    return false;
+                };
+                let Some(handler) = self.dispatch_bubble_to(id, UiEvent::KeyDown { key, shift })
+                else {
+                    return false;
+                };
+                self.relayout_if_requested(handler);
+                true
+            }
             UiEvent::KeyUp { key } => self
                 .context
                 .focused()
@@ -408,8 +444,42 @@ impl UiTree {
                 .context
                 .focused()
                 .is_some_and(|id| self.dispatch_bubble(id, UiEvent::CompositionCancel)),
-            UiEvent::FocusChanged { .. } => false,
+            UiEvent::FocusChanged { focused } => {
+                if !focused {
+                    self.cancel_pointer_captures();
+                    self.change_focus(None);
+                }
+                self.broadcast(UiEvent::FocusChanged { focused })
+            }
+        };
+        handled
+    }
+
+    fn relayout_if_requested(&mut self, id: ComponentId) {
+        let Some(index) = self.node_index(id) else {
+            return;
+        };
+        if self.nodes[index].component.take_layout_invalidation() {
+            self.layout_dirty = true;
+            self.layout();
         }
+    }
+
+    /// Sends cancellation to active pointer owners and releases their captures.
+    /// Hosts should call this when a pointer device or window loses focus.
+    pub fn cancel_pointer_captures(&mut self) -> bool {
+        let captures = std::mem::take(&mut self.pointer_capture);
+        let mut notified = Vec::with_capacity(captures.len());
+        for (button, id) in captures {
+            if notified.contains(&id) {
+                continue;
+            }
+            notified.push(id);
+            self.dispatch_bubble(id, UiEvent::PointerCancelled { button });
+        }
+        let had_capture = !notified.is_empty();
+        self.scrollbar_drag = None;
+        had_capture
     }
 
     pub fn paint(&self, painter: &mut dyn Painter) {
@@ -765,7 +835,8 @@ impl UiTree {
                 return Some(hit);
             }
         }
-        (node.component.hit_test_visible() && node.component.hit_test_overlay(point)).then_some(id)
+        (node.component.hit_test_visible() && node.component.hit_test_overlay(point, &self.context))
+            .then_some(id)
     }
     fn hit_node(&self, id: ComponentId, point: Point) -> Option<ComponentId> {
         let node = self.node(id)?;

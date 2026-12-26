@@ -194,6 +194,10 @@ impl Component for HudWidget {
                 self.gesture = EditGesture::None;
                 true
             }
+            UiEvent::PointerCancelled { button: 0 } if self.gesture != EditGesture::None => {
+                self.gesture = EditGesture::None;
+                true
+            }
             UiEvent::KeyDown { key, shift } if self.selected && self.focused => {
                 let step = if shift { 10.0 } else { 1.0 };
                 match key {
@@ -318,5 +322,27 @@ mod tests {
             &context
         ));
         assert_eq!(widget.bounds.x, 30.0);
+    }
+
+    #[test]
+    fn pointer_cancel_stops_hud_edit_gesture() {
+        let mut widget = HudWidget::new(ComponentId(92), "HUD", Rect::new(10.0, 10.0, 80.0, 24.0));
+        let context = UiContext::new(200.0, 100.0, 1.0);
+        assert!(widget.handle_event(
+            UiEvent::PointerDown {
+                position: Point::new(20.0, 18.0),
+                button: 0
+            },
+            &context
+        ));
+        assert!(widget.dragging());
+        assert!(widget.handle_event(UiEvent::PointerCancelled { button: 0 }, &context));
+        assert!(!widget.handle_event(
+            UiEvent::PointerMoved {
+                position: Point::new(70.0, 60.0)
+            },
+            &context
+        ));
+        assert_eq!(widget.bounds, Rect::new(10.0, 10.0, 80.0, 24.0));
     }
 }

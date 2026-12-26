@@ -20,7 +20,9 @@ pub use context::UiContext;
 pub use geometry::{Point, Rect, Size};
 pub use input::{Key, Modifiers, UiEvent};
 pub use layout::{Align, Axis, ContainerLayout, Dimension, Justify, LayoutItem, Padding};
-pub use paint::{Color, FontWeight, GradientAxis, GradientStop, Painter, TextAlign, TextSize};
+pub use paint::{
+    Color, FontWeight, GradientAxis, GradientStop, Painter, TextAlign, TextSize, TextureHandle,
+};
 pub use text::{
     layout_text, ApproximateTextMeasurer, FontMetrics, TextLayout, TextMeasurer, TextStyle,
 };

@@ -43,6 +43,10 @@ pub struct GradientStop {
     pub color: Color,
 }
 
+/// Opaque host-owned texture handle. The framework never opens or releases host assets.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct TextureHandle(pub u32);
+
 impl GradientStop {
     pub const fn new(position: f32, color: Color) -> Self {
         Self { position, color }
@@ -69,6 +73,8 @@ pub trait Painter {
     fn backdrop_blur(&mut self, _rect: crate::Rect, _radius: f32) {}
     /// Draws one host-provided atlas glyph. IDs are opaque to the framework.
     fn icon(&mut self, _id: u32, _rect: crate::Rect, _color: Color) {}
+    /// Draws a host-registered image. Unknown handles are ignored by the backend.
+    fn texture(&mut self, _handle: TextureHandle, _rect: crate::Rect, _tint: Color) {}
     fn text(&mut self, value: &str, x: f32, y: f32, color: Color, align: TextAlign, size: TextSize);
     /// Rich text hook. Legacy backends still receive the nearest supported size.
     fn styled_text(&mut self, value: &str, x: f32, y: f32, style: crate::TextStyle) {
