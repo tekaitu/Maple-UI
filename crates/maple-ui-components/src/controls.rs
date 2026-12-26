@@ -139,6 +139,9 @@ impl Component for Container {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Editable single-line field with UTF-8-safe cursor movement and host clipping.
@@ -659,6 +662,9 @@ impl Component for TextField {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Search field alias with search glyph and the same keyboard, focus and edit behavior as `TextField`.
@@ -915,6 +921,9 @@ macro_rules! toggle_component {
             fn as_any(&self) -> &dyn Any {
                 self
             }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
         }
     };
 }
@@ -1138,6 +1147,9 @@ impl Component for Slider {
         );
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -1412,6 +1424,9 @@ impl Component for Dropdown {
         painter.pop_clip();
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -1830,6 +1845,9 @@ impl Component for SearchableDropdown {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// HUD configuration row with an enable switch, selection state and settings action.
@@ -2069,6 +2087,9 @@ impl Component for HudWidgetRow {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Small tab bar; keyboard arrows and pointer input select the same tab state.
@@ -2267,6 +2288,9 @@ impl Component for Tabs {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 impl Tabs {
@@ -2393,6 +2417,9 @@ impl Component for SelectionRow {
         }
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -2554,6 +2581,9 @@ impl Component for ScrollList {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Right-click context menu with focusable keyboard selection.
@@ -2596,6 +2626,9 @@ impl ContextMenu {
     }
     pub fn activation_count(&self) -> u32 {
         self.activations
+    }
+    pub fn popup_bounds(&self, context: &UiContext) -> Rect {
+        self.popup(context)
     }
     fn visible_rows(&self) -> usize {
         self.options.len().clamp(1, 6)
@@ -2745,24 +2778,11 @@ impl Component for ContextMenu {
             _ => false,
         }
     }
-    fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
-        let theme = context.theme();
-        draw_surface(
-            painter,
-            context,
-            self.bounds,
-            self.focused,
-            self.bounds.contains(context.pointer()),
-            false,
-        );
-        draw_label(
-            painter,
-            "Right-click actions",
-            self.bounds.x + 8.0,
-            self.bounds.y + 7.0,
-            theme.colors.text,
-            TextAlign::Left,
-        );
+    fn paint(&self, _: &mut dyn Painter, _: &UiContext) {
+        // A context menu has no persistent trigger surface. Its bounds describe the
+        // invocation point, while the actual menu is drawn by paint_overlay only
+        // while open. Drawing this anchor leaked a stray "Right-click actions" label
+        // into production HUD previews after the menu had been dismissed.
     }
     fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
         let progress = self.progress.value(context.time_seconds()).clamp(0.0, 1.0);
@@ -2820,6 +2840,9 @@ impl Component for ContextMenu {
         painter.pop_clip();
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -2968,6 +2991,9 @@ impl Component for Tooltip {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 fn fade_alpha(color: Color, amount: f32) -> Color {
@@ -3026,6 +3052,10 @@ impl Dialog {
         self.cancel_label = cancel_label.into();
         self
     }
+    pub fn set_content(&mut self, title: impl Into<String>, message: impl Into<String>) {
+        self.title = title.into();
+        self.message = message.into();
+    }
     pub fn open(&mut self) {
         self.open_at(0.0);
     }
@@ -3057,6 +3087,9 @@ impl Dialog {
     }
     pub fn focused_action(&self) -> DialogAction {
         self.focused_action
+    }
+    pub fn confirm_bounds(&self, context: &UiContext) -> Rect {
+        self.action_bounds(DialogAction::Confirmed, context)
     }
     fn set_focused_action(&mut self, action: DialogAction, now: f32) {
         if self.focused_action == action {
@@ -3366,6 +3399,9 @@ impl Component for Dialog {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// A compact informational overlay that can be positioned by the shared layout engine.
@@ -3419,6 +3455,9 @@ impl Component for StatusLabel {
         );
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -3683,6 +3722,30 @@ mod tests {
                 .activation_count(),
             1
         );
+    }
+
+    #[test]
+    fn context_menu_draws_only_while_its_overlay_is_open() {
+        let mut tree = UiTree::new(240.0, 220.0, 1.0);
+        let mut menu = ContextMenu::new(ComponentId(40), ["Open", "Copy"]);
+        menu.set_bounds(Rect::new(10.0, 10.0, 138.0, 1.0));
+        tree.add(None, Box::new(menu)).unwrap();
+
+        let mut commands = CommandBuffer::new();
+        tree.paint(&mut commands);
+        assert!(commands.commands().is_empty());
+
+        tree.dispatch(UiEvent::PointerDown {
+            position: Point::new(10.0, 10.0),
+            button: 1,
+        });
+        tree.dispatch(UiEvent::Frame { delta_seconds: 0.2 });
+        commands.clear();
+        tree.paint(&mut commands);
+        assert!(commands
+            .commands()
+            .iter()
+            .any(|command| matches!(command, maple_ui_render::DrawCommand::StyledText { value, .. } if value == "Open")));
     }
 
     #[test]

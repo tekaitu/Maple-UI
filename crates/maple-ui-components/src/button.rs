@@ -335,6 +335,9 @@ impl Component for Button {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Icon button preserves the accessible label while painting the compact icon glyph.
@@ -398,6 +401,9 @@ impl Component for IconButton {
         self.button.paint(painter, context);
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }

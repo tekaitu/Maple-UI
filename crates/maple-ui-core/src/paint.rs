@@ -75,6 +75,9 @@ pub trait Painter {
     fn icon(&mut self, _id: u32, _rect: crate::Rect, _color: Color) {}
     /// Draws a host-registered image. Unknown handles are ignored by the backend.
     fn texture(&mut self, _handle: TextureHandle, _rect: crate::Rect, _tint: Color) {}
+    /// Delegates the contents of a logical widget rectangle to the host renderer.
+    /// `host_id` is opaque to the framework; flags are application-defined bits.
+    fn host_widget(&mut self, _host_id: u32, _rect: crate::Rect, _flags: u32) {}
     fn text(&mut self, value: &str, x: f32, y: f32, color: Color, align: TextAlign, size: TextSize);
     /// Rich text hook. Legacy backends still receive the nearest supported size.
     fn styled_text(&mut self, value: &str, x: f32, y: f32, style: crate::TextStyle) {

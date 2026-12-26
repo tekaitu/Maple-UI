@@ -1,7 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Component, ComponentId, Painter, Rect, Size, TextAlign, TextStyle, UiContext, UiEvent,
+    Color, Component, ComponentId, Painter, Rect, Size, TextAlign, TextStyle, TextureHandle,
+    UiContext, UiEvent,
 };
 
 /// Surface container. Its children are laid out by `UiTree` and paint above it.
@@ -10,6 +11,7 @@ pub struct Panel {
     bounds: Rect,
     title: String,
     blur_radius: f32,
+    icon: Option<TextureHandle>,
 }
 impl Panel {
     pub fn new(id: ComponentId, title: impl Into<String>) -> Self {
@@ -18,6 +20,7 @@ impl Panel {
             bounds: Rect::default(),
             title: title.into(),
             blur_radius: 0.0,
+            icon: None,
         }
     }
     pub fn title(&self) -> &str {
@@ -30,6 +33,12 @@ impl Panel {
         } else {
             0.0
         };
+        self
+    }
+
+    /// Adds a host-registered texture glyph to the panel heading.
+    pub fn with_icon(mut self, texture: TextureHandle) -> Self {
+        self.icon = Some(texture);
         self
     }
 }
@@ -63,28 +72,54 @@ impl Component for Panel {
             colors.surface
         };
         painter.rounded_rect(self.bounds, theme.corner_radius(2), fill, colors.border);
-        painter.styled_text(
-            &self.title,
-            self.bounds.x + theme.spacing(2),
-            self.bounds.y + theme.spacing(1),
-            TextStyle::heading()
-                .with_color(colors.text)
-                .with_align(TextAlign::Left),
-        );
-        let divider_y = self.bounds.y + theme.spacing(2) + 16.0;
-        painter.rounded_rect(
-            Rect::new(
+        let has_title = !self.title.is_empty();
+        if let Some(icon) = self.icon {
+            let icon_y = if has_title {
+                self.bounds.y + 7.0
+            } else {
+                self.bounds.y + (self.bounds.height - 15.0) * 0.5
+            };
+            let icon_bounds = Rect::new(self.bounds.x + 12.0, icon_y, 15.0, 15.0);
+            painter.texture(icon, icon_bounds, Color(0xFFFF_FFFF));
+            if has_title {
+                painter.styled_text(
+                    &self.title,
+                    icon_bounds.x + icon_bounds.width + 5.0,
+                    self.bounds.y + theme.spacing(1),
+                    TextStyle::heading()
+                        .with_color(colors.text)
+                        .with_align(TextAlign::Left),
+                );
+            }
+        } else if has_title {
+            painter.styled_text(
+                &self.title,
                 self.bounds.x + theme.spacing(2),
-                divider_y,
-                (self.bounds.width - theme.spacing(2) * 2.0).max(0.0),
-                1.0,
-            ),
-            0.5,
-            colors.border,
-            colors.border,
-        );
+                self.bounds.y + theme.spacing(1),
+                TextStyle::heading()
+                    .with_color(colors.text)
+                    .with_align(TextAlign::Left),
+            );
+        }
+        if has_title {
+            let divider_y = self.bounds.y + theme.spacing(2) + 16.0;
+            painter.rounded_rect(
+                Rect::new(
+                    self.bounds.x + theme.spacing(2),
+                    divider_y,
+                    (self.bounds.width - theme.spacing(2) * 2.0).max(0.0),
+                    1.0,
+                ),
+                0.5,
+                colors.border,
+                colors.border,
+            );
+        }
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -96,7 +131,7 @@ mod tests {
 
     #[test]
     fn panel_paints_elevation_before_its_surface() {
-        let mut panel = Panel::new(ComponentId(1), "Surface");
+        let mut panel = Panel::new(ComponentId(1), "Surface").with_icon(TextureHandle(1));
         panel.set_bounds(Rect::new(10.0, 12.0, 180.0, 96.0));
         let mut commands = CommandBuffer::new();
         panel.paint(&mut commands, &UiContext::new(240.0, 160.0, 1.0));
@@ -112,5 +147,12 @@ mod tests {
             commands.commands().get(1),
             Some(DrawCommand::RoundedRect { rect, .. }) if *rect == panel.bounds()
         ));
+        assert!(commands.commands().iter().any(|command| matches!(
+            command,
+            DrawCommand::Texture {
+                handle: TextureHandle(1),
+                ..
+            }
+        )));
     }
 }
