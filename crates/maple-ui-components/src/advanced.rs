@@ -304,6 +304,9 @@ impl Component for KeybindCapture {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -658,6 +661,9 @@ impl Component for ColorPicker {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 fn color_hex(color: Color) -> String {
@@ -830,6 +836,9 @@ impl Component for ProgressBar {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 fn finite_progress(value: f32) -> f32 {
     if value.is_finite() {
@@ -926,6 +935,9 @@ impl Component for LoadingIndicator {
         p.pop_clip();
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -1275,6 +1287,9 @@ impl Component for SearchableMultiSelect {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 /// Exclusive radio choices with arrow-key and Home/End navigation.
 pub struct RadioGroup {
@@ -1503,6 +1518,9 @@ impl Component for SegmentedControl {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 impl Component for RadioGroup {
     fn id(&self) -> ComponentId {
@@ -1642,6 +1660,9 @@ impl Component for RadioGroup {
         }
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -1818,6 +1839,9 @@ impl Component for ExpandableSection {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Large, lazy-painted list. Only rows inside its viewport produce paint commands.
@@ -1825,6 +1849,9 @@ pub struct VirtualList {
     id: ComponentId,
     bounds: Rect,
     items: Vec<String>,
+    actions: Vec<Option<String>>,
+    action_pressed: Option<usize>,
+    action_activations: u32,
     selected: usize,
     scroll: usize,
     row_height: f32,
@@ -1837,6 +1864,9 @@ impl VirtualList {
             id,
             bounds: Rect::default(),
             items: items.into_iter().map(Into::into).collect(),
+            actions: Vec::new(),
+            action_pressed: None,
+            action_activations: 0,
             selected: 0,
             scroll: 0,
             row_height: 24.0,
@@ -1852,6 +1882,51 @@ impl VirtualList {
     }
     pub fn selected_index(&self) -> Option<usize> {
         (!self.items.is_empty()).then_some(self.selected)
+    }
+    pub fn set_selected(&mut self, index: usize) {
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        self.selected = index.min(self.items.len() - 1);
+        self.keep_visible();
+    }
+    /// Replaces the list contents while keeping the selection valid and preserving the
+    /// current visible row where possible. This is useful for host-fed searchable lists.
+    pub fn set_items(&mut self, items: impl IntoIterator<Item = impl Into<String>>) {
+        self.items = items.into_iter().map(Into::into).collect();
+        self.actions.clear();
+        self.action_pressed = None;
+        self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        self.scroll = self
+            .scroll
+            .min(self.items.len().saturating_sub(self.visible()));
+    }
+    /// Replaces rows with optional trailing actions, drawn and hit-tested as compact pills.
+    pub fn set_action_items(
+        &mut self,
+        items: impl IntoIterator<Item = impl Into<String>>,
+        actions: impl IntoIterator<Item = Option<String>>,
+    ) {
+        self.items = items.into_iter().map(Into::into).collect();
+        self.actions = actions.into_iter().collect();
+        self.actions.resize(self.items.len(), None);
+        self.actions.truncate(self.items.len());
+        self.action_pressed = None;
+        self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        self.scroll = self
+            .scroll
+            .min(self.items.len().saturating_sub(self.visible()));
+    }
+    pub fn action_activations(&self) -> u32 {
+        self.action_activations
+    }
+    pub fn visible_start(&self) -> usize {
+        self.scroll
+    }
+    pub fn row_height(&self) -> f32 {
+        self.row_height
     }
     pub fn set_disabled(&mut self, v: bool) {
         self.disabled = v
@@ -1925,7 +2000,28 @@ impl Component for VirtualList {
                 let index =
                     self.scroll + ((position.y - self.bounds.y) / self.row_height).floor() as usize;
                 if index < self.items.len() {
-                    self.selected = index
+                    self.selected = index;
+                    if position.x >= self.bounds.x + self.bounds.width - 62.0
+                        && self.actions.get(index).is_some_and(Option::is_some)
+                    {
+                        self.action_pressed = Some(index);
+                    }
+                }
+                true
+            }
+            UiEvent::PointerUp {
+                position,
+                button: 0,
+            } if self.action_pressed.is_some() => {
+                let index = self.action_pressed.take().unwrap_or(usize::MAX);
+                if self.bounds.contains(position)
+                    && index
+                        == self.scroll
+                            + ((position.y - self.bounds.y) / self.row_height).floor() as usize
+                    && position.x >= self.bounds.x + self.bounds.width - 62.0
+                    && self.actions.get(index).is_some_and(Option::is_some)
+                {
+                    self.action_activations = self.action_activations.saturating_add(1);
                 }
                 true
             }
@@ -1952,6 +2048,15 @@ impl Component for VirtualList {
             UiEvent::KeyDown { key: Key::End, .. } if !self.items.is_empty() => {
                 self.selected = self.items.len() - 1;
                 self.keep_visible();
+                true
+            }
+            UiEvent::KeyDown {
+                key: Key::Enter | Key::Space,
+                ..
+            } if c.focused() == Some(self.id)
+                && self.actions.get(self.selected).is_some_and(Option::is_some) =>
+            {
+                self.action_activations = self.action_activations.saturating_add(1);
                 true
             }
             _ => false,
@@ -1981,6 +2086,18 @@ impl Component for VirtualList {
             if i == self.selected {
                 p.rounded_rect(row, 3.0, t.colors.selected, Color::TRANSPARENT)
             }
+            let action = self.actions.get(i).and_then(Option::as_deref);
+            let text_right = if action.is_some() {
+                row.x + row.width - 66.0
+            } else {
+                row.x + row.width - 6.0
+            };
+            p.push_clip(Rect::new(
+                row.x + 6.0,
+                row.y,
+                (text_right - row.x - 6.0).max(0.0),
+                row.height,
+            ));
             draw_label(
                 p,
                 &self.items[i],
@@ -1992,11 +2109,37 @@ impl Component for VirtualList {
                     t.colors.text
                 },
                 TextAlign::Left,
-            )
+            );
+            p.pop_clip();
+            if let Some(action) = action {
+                let action_rect = Rect::new(
+                    row.x + row.width - 62.0,
+                    row.y + 3.0,
+                    56.0,
+                    row.height - 6.0,
+                );
+                p.rounded_rect(
+                    action_rect,
+                    t.corner_radius(0),
+                    t.colors.raised,
+                    t.colors.border,
+                );
+                draw_label(
+                    p,
+                    action,
+                    action_rect.x + action_rect.width * 0.5,
+                    action_rect.y + (action_rect.height - 11.0) * 0.5,
+                    t.colors.text,
+                    TextAlign::Center,
+                );
+            }
         }
         p.pop_clip()
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -2188,6 +2331,9 @@ impl Component for NavigationList {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Clickable breadcrumb trail; the active index identifies the screen to restore.
@@ -2337,6 +2483,9 @@ impl Component for Breadcrumbs {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Empty collection state with an optional keyboard- and pointer-activatable action.
@@ -2482,6 +2631,9 @@ impl Component for EmptyState {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Noninteractive title and supporting copy for a content section.
@@ -2555,6 +2707,9 @@ impl Component for SectionHeader {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Horizontal or vertical one-pixel separator.
@@ -2625,6 +2780,9 @@ impl Component for Divider {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Host glyph rendered through the backend's existing icon atlas.
@@ -2688,6 +2846,9 @@ impl Component for Icon {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// Host-registered image reference. Resource lookup and lifetime remain host responsibilities.
@@ -2745,6 +2906,9 @@ impl Component for Image {
         p.texture(self.texture, self.bounds, self.tint)
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -2965,6 +3129,9 @@ impl Component for ToastCenter {
         }
     }
     fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }

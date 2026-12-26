@@ -280,6 +280,12 @@ impl UiTree {
         self.node(id)?.component.as_any().downcast_ref()
     }
 
+    /// Mutable access to a mounted component for host synchronization and composed widgets.
+    pub fn component_mut<T: Any>(&mut self, id: ComponentId) -> Option<&mut T> {
+        let index = self.node_index(id)?;
+        self.nodes[index].component.as_any_mut().downcast_mut()
+    }
+
     fn dismiss_overlays_at(&mut self, position: Point) -> bool {
         let context = &self.context;
         let mut dismissed = false;
@@ -404,9 +410,20 @@ impl UiTree {
                 let Some(id) = self.context.focused() else {
                     return false;
                 };
-                let Some(handler) =
-                    self.dispatch_bubble_to(id, UiEvent::KeyDownWithModifiers { key, modifiers })
-                else {
+                // Components that need modifier details handle the richer event. Components
+                // whose behavior only depends on the key retain the original KeyDown contract.
+                let handler = self
+                    .dispatch_bubble_to(id, UiEvent::KeyDownWithModifiers { key, modifiers })
+                    .or_else(|| {
+                        self.dispatch_bubble_to(
+                            id,
+                            UiEvent::KeyDown {
+                                key,
+                                shift: modifiers.shift,
+                            },
+                        )
+                    });
+                let Some(handler) = handler else {
                     return false;
                 };
                 self.relayout_if_requested(handler);
@@ -1253,6 +1270,9 @@ mod tests {
         }
         fn paint(&self, _: &mut dyn Painter, _: &UiContext) {}
         fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
             self
         }
     }

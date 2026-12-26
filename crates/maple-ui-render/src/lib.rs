@@ -45,6 +45,11 @@ pub enum DrawCommand {
         rect: Rect,
         tint: Color,
     },
+    HostWidget {
+        id: u32,
+        rect: Rect,
+        flags: u32,
+    },
     Text {
         value: String,
         x: f32,
@@ -154,6 +159,12 @@ impl CommandBuffer {
                     put_u32(&mut out, handle.0);
                     put_rect(&mut out, *rect);
                     put_u32(&mut out, tint.0);
+                }
+                DrawCommand::HostWidget { id, rect, flags } => {
+                    out.push(12);
+                    put_u32(&mut out, *id);
+                    put_rect(&mut out, *rect);
+                    put_u32(&mut out, *flags);
                 }
                 DrawCommand::Text {
                     value,
@@ -303,6 +314,17 @@ impl Painter for CommandBuffer {
         {
             self.commands
                 .push(DrawCommand::Texture { handle, rect, tint });
+        }
+    }
+
+    fn host_widget(&mut self, id: u32, rect: Rect, flags: u32) {
+        if [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f32::is_finite)
+            && !rect.is_empty()
+        {
+            self.commands
+                .push(DrawCommand::HostWidget { id, rect, flags });
         }
     }
 
@@ -506,6 +528,21 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(&encoded[25..29], &0x80_FF_FF_FF_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn host_widget_command_encodes_opaque_id_geometry_and_flags() {
+        let mut commands = CommandBuffer::new();
+        commands.host_widget(17, Rect::new(4.0, 8.0, 32.0, 12.0), 5);
+        let bytes = commands.encode();
+        assert_eq!(bytes[0..4], 1_u32.to_le_bytes());
+        assert_eq!(bytes[4], 12);
+        assert_eq!(bytes[5..9], 17_u32.to_le_bytes());
+        assert_eq!(bytes[9..13], 4.0_f32.to_le_bytes());
+        assert_eq!(bytes[13..17], 8.0_f32.to_le_bytes());
+        assert_eq!(bytes[17..21], 32.0_f32.to_le_bytes());
+        assert_eq!(bytes[21..25], 12.0_f32.to_le_bytes());
+        assert_eq!(bytes[25..29], 5_u32.to_le_bytes());
     }
 
     #[test]
