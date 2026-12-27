@@ -1440,12 +1440,13 @@ impl HudEditorState {
                 if let Some(index) = self.selected {
                     self.pending_reset = Some((index, true));
                     self.resize_dialog.set_content(
-                        "Reset widget options",
+                        "Reset Options",
                         format!(
                             "Restore the default options for {}?",
                             self.items[index].label
                         ),
                     );
+                    self.resize_dialog.set_actions("Reset", "Cancel");
                     self.resize_dialog
                         .open_at(self.tree.context().time_seconds());
                 }
@@ -2461,7 +2462,11 @@ impl Session {
         };
         let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
         let mut theme = Theme {
-            radius: [6.0, 9.0, 12.0],
+            radius: [
+                maple_ui_core::website_tokens::MINECRAFT_RADIUS_CONTROL,
+                maple_ui_core::website_tokens::MINECRAFT_RADIUS_CARD,
+                maple_ui_core::website_tokens::MINECRAFT_RADIUS_PANEL,
+            ],
             ..Theme::default()
         };
         theme.colors.background = color(13);
@@ -2571,14 +2576,20 @@ impl Session {
             seen_actions.insert(id, 0);
         }
 
-        let mut session_heading = StatusLabel::new(SESSION_HEADING, "SESSION")
-            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
-            .with_color(color(6));
-        session_heading.set_bounds(rect(8));
-        tree.add(None, Box::new(session_heading)).unwrap();
-        let mut divider = Divider::horizontal(SESSION_DIVIDER).with_color(color(15));
-        divider.set_bounds(rect(9));
-        tree.add(None, Box::new(divider)).unwrap();
+        let session_heading_bounds = rect(8);
+        if session_heading_bounds.width > 0.0 && session_heading_bounds.height > 0.0 {
+            let mut session_heading = StatusLabel::new(SESSION_HEADING, "SESSION")
+                .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+                .with_color(color(6));
+            session_heading.set_bounds(session_heading_bounds);
+            tree.add(None, Box::new(session_heading)).unwrap();
+        }
+        let session_divider_bounds = rect(9);
+        if session_divider_bounds.width > 0.0 && session_divider_bounds.height > 0.0 {
+            let mut divider = Divider::horizontal(SESSION_DIVIDER).with_color(color(15));
+            divider.set_bounds(session_divider_bounds);
+            tree.add(None, Box::new(divider)).unwrap();
+        }
         let session_values = [
             Some(("Minecraft", "1.21.11 · Fabric".to_owned())),
             Some((
@@ -4952,5 +4963,35 @@ mod tests {
         assert!(session.mouse(point.x, point.y, 0, true));
         assert!(session.mouse(point.x, point.y, 0, false));
         assert_eq!(session.poll_action(), 2);
+    }
+
+    #[test]
+    fn dashboard_omits_hidden_session_heading_and_divider_on_compact_viewports() {
+        let session = Session::dashboard(
+            284.0,
+            160.0,
+            3.0,
+            None,
+            DashboardData {
+                in_world: false,
+                hero_description: "Saved and featured servers.".into(),
+                account: "Player".into(),
+                enabled_modules: 1,
+                module_total: 1,
+                unread: 0,
+                featured: Vec::new(),
+                geometry: vec![0.0; 72],
+                palette: vec![0; 22],
+            },
+        );
+
+        assert!(session
+            .tree
+            .component::<StatusLabel>(ComponentId(125))
+            .is_none());
+        assert!(session
+            .tree
+            .component::<Divider>(ComponentId(126))
+            .is_none());
     }
 }

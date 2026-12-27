@@ -32,18 +32,37 @@ pub struct ComponentMetrics {
 
 impl ComponentMetrics {
     pub const fn maple() -> Self {
-        let standard_height = website_tokens::CONTROL_HEIGHT * 0.7;
         Self {
             control_height: [
-                standard_height - 4.0,
-                standard_height,
-                standard_height + 8.0,
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_LARGE,
             ],
-            button_horizontal_padding: [8.0, website_tokens::CONTROL_HEIGHT * 0.3, 16.0],
-            button_min_width: [56.0, 68.0, 84.0],
-            icon_button_extent: [24.0, 32.0, 40.0],
-            row_height: [24.0, 28.0, 36.0],
-            option_height: [20.0, 22.0, 28.0],
+            button_horizontal_padding: [
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_LARGE,
+            ],
+            button_min_width: [
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_LARGE,
+            ],
+            icon_button_extent: [
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_LARGE,
+            ],
+            row_height: [
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_LARGE,
+            ],
+            option_height: [
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_LARGE,
+            ],
         }
     }
 }
@@ -110,18 +129,18 @@ impl Theme {
                 shadow: Color(0x1F0F172A),
             },
             spacing: [
-                website_tokens::SPACE[0],
-                website_tokens::SPACE[1],
-                website_tokens::SPACE[2],
-                website_tokens::SPACE[3],
-                website_tokens::SPACE[4],
+                website_tokens::MINECRAFT_SPACING_1,
+                website_tokens::MINECRAFT_SPACING_2,
+                website_tokens::MINECRAFT_SPACING_3,
+                website_tokens::MINECRAFT_SPACING_4,
+                website_tokens::MINECRAFT_SPACING_5,
             ],
             radius: [
-                website_tokens::CONTROL_RADIUS * 0.5,
-                website_tokens::CARD_RADIUS * 0.75,
-                website_tokens::PANEL_RADIUS * 0.75,
+                website_tokens::MINECRAFT_RADIUS_CONTROL,
+                website_tokens::MINECRAFT_RADIUS_CARD,
+                website_tokens::MINECRAFT_RADIUS_PANEL,
             ],
-            control_height: website_tokens::CONTROL_HEIGHT * 0.7,
+            control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
             metrics: ComponentMetrics::maple(),
             text: TextStyle::body(),
         }
@@ -147,18 +166,18 @@ impl Theme {
                 shadow: Color(0xAA000000),
             },
             spacing: [
-                website_tokens::SPACE[0],
-                website_tokens::SPACE[1],
-                website_tokens::SPACE[2],
-                website_tokens::SPACE[3],
-                website_tokens::SPACE[4],
+                website_tokens::MINECRAFT_SPACING_1,
+                website_tokens::MINECRAFT_SPACING_2,
+                website_tokens::MINECRAFT_SPACING_3,
+                website_tokens::MINECRAFT_SPACING_4,
+                website_tokens::MINECRAFT_SPACING_5,
             ],
             radius: [
-                website_tokens::CONTROL_RADIUS * 0.5,
-                website_tokens::CARD_RADIUS * 0.75,
-                website_tokens::PANEL_RADIUS * 0.75,
+                website_tokens::MINECRAFT_RADIUS_CONTROL,
+                website_tokens::MINECRAFT_RADIUS_CARD,
+                website_tokens::MINECRAFT_RADIUS_PANEL,
             ],
-            control_height: website_tokens::CONTROL_HEIGHT * 0.7,
+            control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
             metrics: ComponentMetrics::maple(),
             text: TextStyle::body(),
         }
@@ -236,7 +255,32 @@ mod tests {
         );
         assert_eq!(theme.colors.primary, crate::website_tokens::LIGHT_ACCENT);
         assert_eq!(theme.radius[1], 9.0);
+        assert_eq!(theme.radius[0], 9.0);
         assert_eq!(theme.control_height, 28.0);
+    }
+
+    #[test]
+    fn platform_dimensions_are_independent_of_shared_brand_colors() {
+        assert_eq!(
+            crate::website_tokens::WEBSITE_CONTROLS_HEIGHTS_STANDARD,
+            40.0
+        );
+        assert_eq!(
+            crate::website_tokens::LAUNCHER_CONTROLS_HEIGHTS_STANDARD,
+            40.0
+        );
+        assert_eq!(
+            crate::website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
+            28.0
+        );
+        assert_eq!(
+            Theme::default().colors.primary,
+            crate::website_tokens::LIGHT_ACCENT
+        );
+        assert_ne!(
+            crate::website_tokens::WEBSITE_RADIUS_CONTROL,
+            crate::website_tokens::MINECRAFT_RADIUS_CONTROL
+        );
     }
 
     #[test]

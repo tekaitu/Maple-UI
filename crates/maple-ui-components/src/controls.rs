@@ -3048,9 +3048,16 @@ impl Dialog {
         confirm_label: impl Into<String>,
         cancel_label: impl Into<String>,
     ) -> Self {
+        self.set_actions(confirm_label, cancel_label);
+        self
+    }
+    pub fn set_actions(
+        &mut self,
+        confirm_label: impl Into<String>,
+        cancel_label: impl Into<String>,
+    ) {
         self.confirm_label = confirm_label.into();
         self.cancel_label = cancel_label.into();
-        self
     }
     pub fn set_content(&mut self, title: impl Into<String>, message: impl Into<String>) {
         self.title = title.into();
@@ -3889,6 +3896,15 @@ mod tests {
             tree.component::<Dialog>(ComponentId(34)).unwrap().result,
             Some(DialogAction::Confirmed)
         );
+    }
+
+    #[test]
+    fn dialog_actions_can_be_updated_for_contextual_confirmations() {
+        let mut dialog = Dialog::new(ComponentId(41), "Reset", "Reset settings?")
+            .with_actions("Reset position", "Cancel");
+        dialog.set_actions("Reset", "Cancel");
+        assert_eq!(dialog.confirm_label, "Reset");
+        assert_eq!(dialog.cancel_label, "Cancel");
     }
 
     #[test]
