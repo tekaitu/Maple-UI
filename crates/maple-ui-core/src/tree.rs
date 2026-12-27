@@ -1414,6 +1414,7 @@ mod tests {
         tree.add(Some(ComponentId(1)), Box::new(probe(2, false)))
             .unwrap();
         tree.set_container_layout(ComponentId(1), ContainerLayout::row(0.0));
+        tree.set_theme(crate::Theme::maple_graphite());
 
         tree.layout();
         assert_eq!(

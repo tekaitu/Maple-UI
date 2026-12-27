@@ -377,7 +377,7 @@ impl HudEditorState {
     }
 
     fn layout(&mut self, width: f32, height: f32) {
-        self.tree.set_theme(Theme::maple_graphite());
+        self.tree.set_theme(Theme::default());
         let top_y = 8.0;
         let bottom_y = (height - 44.0).max(8.0);
         let overlap_count = |y: f32, items: &[HudEditorItem]| {
@@ -929,7 +929,7 @@ impl HudEditorState {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
-        self.tree.set_theme(Theme::maple_graphite());
+        self.tree.set_theme(Theme::default());
         self.commands.clear();
         self.tree.paint(&mut self.commands);
         if self.resize_dialog.is_open() {
@@ -1659,7 +1659,10 @@ impl Session {
             } else {
                 ComponentId(7)
             }),
-            Box::new(Dropdown::new(DROPDOWN, ["Graphite", "Forest"])),
+            Box::new(Dropdown::new(
+                DROPDOWN,
+                ["Maple Light", "Maple Dark", "Forest"],
+            )),
         )
         .unwrap();
         tree.add(
@@ -1672,7 +1675,8 @@ impl Session {
                 SearchableDropdown::new(
                     SEARCHABLE_DROPDOWN,
                     [
-                        "Maple Graphite",
+                        "Maple Light",
+                        "Maple Dark",
                         "Forest",
                         "Ocean",
                         "Sunset",
@@ -2074,7 +2078,14 @@ impl Session {
             Some(ComponentId(81)),
             Box::new(SearchableMultiSelect::new(
                 MULTI_SELECT,
-                ["Graphite", "Forest", "Ocean", "Sunset", "Dusk", "Dawn"],
+                [
+                    "Maple Light",
+                    "Maple Dark",
+                    "Forest",
+                    "Ocean",
+                    "Sunset",
+                    "Dawn",
+                ],
             )),
         )
         .unwrap();
@@ -2449,8 +2460,10 @@ impl Session {
             )
         };
         let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
-        let mut theme = Theme::maple_graphite();
-        theme.radius = [4.0, 6.0, 8.0];
+        let mut theme = Theme {
+            radius: [6.0, 9.0, 12.0],
+            ..Theme::default()
+        };
         theme.colors.background = color(13);
         theme.colors.surface = color(1);
         theme.colors.raised = color(2);
@@ -2463,6 +2476,7 @@ impl Session {
         theme.colors.primary_pressed = color(9);
         theme.colors.selected = color(10);
         theme.colors.danger = color(11);
+        let panel_radius = theme.corner_radius(2);
 
         let mut tree = UiTree::new(width, height, scale);
         if let Some(text_measurer) = text_measurer {
@@ -2471,7 +2485,7 @@ impl Session {
         tree.set_theme(theme);
 
         let mut hero = Panel::new(HERO, "")
-            .with_surface(color(0), 8.0)
+            .with_surface(color(0), panel_radius)
             .with_shadow_spread(0.0);
         hero.set_bounds(rect(0));
         tree.add(None, Box::new(hero)).unwrap();
@@ -2484,7 +2498,7 @@ impl Session {
         let session_rect = rect(7);
         if session_rect.width > 0.0 && session_rect.height > 0.0 {
             let mut session = Panel::new(SIDE, "")
-                .with_surface(color(0), 8.0)
+                .with_surface(color(0), panel_radius)
                 .with_shadow_spread(0.0);
             session.set_bounds(session_rect);
             tree.add(None, Box::new(session)).unwrap();
@@ -2667,7 +2681,7 @@ impl Session {
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
         }
-        tree.set_theme(Theme::maple_graphite());
+        tree.set_theme(Theme::default());
         tree.add(None, Box::new(Container::new(ROOT))).unwrap();
         tree.set_container_layout(ROOT, ContainerLayout::column(8.0));
         tree.add(
@@ -2993,14 +3007,14 @@ impl Session {
             position: Point::new(mouse_x, mouse_y),
         });
         let theme = self.dashboard_theme.unwrap_or_else(|| {
-            if self
+            match self
                 .tree
                 .component::<Dropdown>(DROPDOWN)
-                .is_some_and(|dropdown| dropdown.selected_index() == 1)
+                .map_or(0, Dropdown::selected_index)
             {
-                Theme::forest()
-            } else {
-                Theme::maple_graphite()
+                1 => Theme::maple_dark(),
+                2 => Theme::forest(),
+                _ => Theme::maple_light(),
             }
         });
         self.tree.set_theme(theme);
@@ -4626,6 +4640,7 @@ mod tests {
             .bounds();
         assert!(session.mouse(dropdown.x + 4.0, dropdown.y + 4.0, 0, true));
         // Arrow navigation exercises the popup state without assuming it opens above or below.
+        assert!(session.key(264, true, false));
         assert!(session.key(264, true, false));
         assert_eq!(
             session

@@ -1,0 +1,30 @@
+//! Generated from Maple-Website/src/design/maple-design-tokens.json. Do not edit by hand.
+use crate::Color;
+
+pub const LIGHT_BACKGROUND_PRIMARY: Color = Color(0xFFFFF3EC);
+pub const LIGHT_BACKGROUND_SECONDARY: Color = Color(0xFFFFE6D8);
+pub const LIGHT_SURFACE: Color = Color(0xFFFFFFFF);
+pub const LIGHT_SURFACE_ELEVATED: Color = Color(0xFFFFF8F4);
+pub const LIGHT_ACCENT: Color = Color(0xFFE25303);
+pub const LIGHT_ACCENT_DEEP: Color = Color(0xFFC74602);
+pub const LIGHT_ACCENT_BRIGHT: Color = Color(0xFFFF7B33);
+pub const LIGHT_ACCENT_SOFT: Color = Color(0xFFF09A5A);
+pub const LIGHT_TEXT_PRIMARY: Color = Color(0xFF0F172A);
+pub const LIGHT_TEXT_SECONDARY: Color = Color(0xFF475569);
+pub const LIGHT_BORDER_ARGB: Color = Color(0x24E25303);
+pub const DARK_BACKGROUND_PRIMARY: Color = Color(0xFF0D0D0F);
+pub const DARK_BACKGROUND_SECONDARY: Color = Color(0xFF141416);
+pub const DARK_SURFACE: Color = Color(0xFF19191D);
+pub const DARK_SURFACE_ELEVATED: Color = Color(0xFF202024);
+pub const DARK_ACCENT: Color = Color(0xFFC65A24);
+pub const DARK_ACCENT_DEEP: Color = Color(0xFF8F3518);
+pub const DARK_ACCENT_BRIGHT: Color = Color(0xFFE47735);
+pub const DARK_ACCENT_SOFT: Color = Color(0xFFF09A5A);
+pub const DARK_TEXT_PRIMARY: Color = Color(0xFFF5F3F1);
+pub const DARK_TEXT_SECONDARY: Color = Color(0xFFA5A09B);
+pub const DARK_BORDER_ARGB: Color = Color(0xFF302A27);
+pub const SPACE: [f32; 6] = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0];
+pub const CONTROL_RADIUS: f32 = 12.0;
+pub const CARD_RADIUS: f32 = 12.0;
+pub const PANEL_RADIUS: f32 = 16.0;
+pub const CONTROL_HEIGHT: f32 = 40.0;
