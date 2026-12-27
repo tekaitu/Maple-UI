@@ -32,6 +32,9 @@ pub struct Button {
     visual_label: Option<String>,
     leading_icon: Option<String>,
     trailing_icon: Option<String>,
+    primary_fill_color: Option<Color>,
+    primary_text_color: Option<Color>,
+    primary_border_color: Option<Color>,
     status: String,
     disabled: bool,
     pressed: bool,
@@ -55,6 +58,9 @@ impl Button {
             visual_label: None,
             leading_icon: None,
             trailing_icon: None,
+            primary_fill_color: None,
+            primary_text_color: None,
+            primary_border_color: None,
             status: String::new(),
             disabled: false,
             pressed: false,
@@ -83,6 +89,21 @@ impl Button {
     }
     pub fn with_trailing_icon(mut self, icon: impl Into<String>) -> Self {
         self.trailing_icon = Some(icon.into());
+        self
+    }
+    /// Overrides the idle fill of a primary button to match the host's shared design tokens.
+    pub fn with_primary_fill_color(mut self, color: Color) -> Self {
+        self.primary_fill_color = Some(color);
+        self
+    }
+    /// Overrides the ink used by a primary button, preserving host contrast rules.
+    pub fn with_primary_text_color(mut self, color: Color) -> Self {
+        self.primary_text_color = Some(color);
+        self
+    }
+    /// Adds the host's primary-button rim without changing other button variants.
+    pub fn with_primary_border_color(mut self, color: Color) -> Self {
+        self.primary_border_color = Some(color);
         self
     }
     pub fn size(&self) -> ComponentSize {
@@ -232,7 +253,11 @@ impl Component for Button {
         let press = self.press.value(context.time_seconds());
         let focused = self.focus.value(context.time_seconds());
         let (base, hot, down) = match self.style {
-            ButtonStyle::Primary => (colors.primary, colors.primary_hover, colors.primary_pressed),
+            ButtonStyle::Primary => (
+                self.primary_fill_color.unwrap_or(colors.primary),
+                colors.primary_hover,
+                colors.primary_pressed,
+            ),
             ButtonStyle::Tonal => (colors.raised, colors.surface, colors.background),
             ButtonStyle::Subtle => (Color::TRANSPARENT, colors.surface, colors.raised),
             ButtonStyle::Outline => (colors.surface, colors.raised, colors.background),
@@ -241,13 +266,21 @@ impl Component for Button {
         };
         let fill = if self.disabled {
             colors.disabled
+        } else if self.style == ButtonStyle::Primary {
+            mix(mix(base, hot, hover * 0.35), down, press)
         } else {
             mix(mix(base, hot, hover), down, press * 0.75)
         };
         let border = if focused > 0.01 || self.selected {
-            colors.border_focus
+            if self.style == ButtonStyle::Primary {
+                self.primary_border_color.unwrap_or(Color::TRANSPARENT)
+            } else {
+                colors.border_focus
+            }
         } else if self.style == ButtonStyle::Outline {
             colors.border
+        } else if self.style == ButtonStyle::Primary {
+            self.primary_border_color.unwrap_or(Color::TRANSPARENT)
         } else {
             Color::TRANSPARENT
         };
@@ -259,9 +292,24 @@ impl Component for Button {
         {
             painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
         }
+        if self.style == ButtonStyle::Primary && (focused > 0.01 || self.selected) {
+            painter.rounded_rect(
+                Rect::new(
+                    self.bounds.x + 1.0,
+                    self.bounds.y + 1.0,
+                    (self.bounds.width - 2.0).max(1.0),
+                    (self.bounds.height - 2.0).max(1.0),
+                ),
+                (theme.corner_radius(1) - 1.0).max(1.0),
+                Color::TRANSPARENT,
+                colors.primary_hover,
+            );
+        }
         let label_style = TextStyle::body()
             .with_color(if self.disabled {
                 colors.muted
+            } else if self.style == ButtonStyle::Primary {
+                self.primary_text_color.unwrap_or(colors.text)
             } else {
                 colors.text
             })

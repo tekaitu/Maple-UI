@@ -3410,6 +3410,7 @@ pub struct StatusLabel {
     bounds: Rect,
     text: String,
     color: Color,
+    style: TextStyle,
 }
 impl StatusLabel {
     pub fn new(id: ComponentId, text: impl Into<String>) -> Self {
@@ -3418,10 +3419,21 @@ impl StatusLabel {
             bounds: Rect::default(),
             text: text.into(),
             color: Color::TRANSPARENT,
+            style: TextStyle::body(),
         }
     }
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
+    }
+    /// Selects the host-independent type style used for the label.
+    pub fn with_style(mut self, style: TextStyle) -> Self {
+        self.style = style;
+        self
+    }
+    /// Overrides the theme's muted ink for headings and emphasized metadata.
+    pub fn with_color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
     }
 }
 impl Component for StatusLabel {
@@ -3441,17 +3453,16 @@ impl Component for StatusLabel {
         false
     }
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
-        draw_label(
-            painter,
+        let color = if self.color == Color::TRANSPARENT {
+            context.theme().colors.muted
+        } else {
+            self.color
+        };
+        painter.styled_text(
             &self.text,
             self.bounds.x,
             self.bounds.y,
-            if self.color == Color::TRANSPARENT {
-                context.theme().colors.muted
-            } else {
-                self.color
-            },
-            TextAlign::Left,
+            self.style.with_color(color).with_align(TextAlign::Left),
         );
     }
     fn as_any(&self) -> &dyn Any {

@@ -1,6 +1,8 @@
 use std::any::Any;
 
-use maple_ui_core::{Component, ComponentId, Painter, Rect, Size, TextStyle, UiContext, UiEvent};
+use maple_ui_core::{
+    Component, ComponentId, FontWeight, Painter, Rect, Size, TextStyle, UiContext, UiEvent,
+};
 
 /// Compact two-line label/value row for settings and session summaries.
 pub struct InfoRow {
@@ -49,13 +51,17 @@ impl Component for InfoRow {
             &self.label,
             self.bounds.x,
             self.bounds.y,
-            TextStyle::small().with_color(theme.colors.muted),
+            TextStyle::small()
+                .with_weight(FontWeight::Medium)
+                .with_color(theme.colors.muted),
         );
         painter.styled_text(
             &self.value,
             self.bounds.x,
             self.bounds.y + 13.0,
-            TextStyle::body().with_color(theme.colors.text),
+            TextStyle::body()
+                .with_weight(FontWeight::Medium)
+                .with_color(theme.colors.text),
         );
         painter.pop_clip();
     }

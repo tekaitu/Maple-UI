@@ -182,15 +182,19 @@ struct Session {
     dialog_scope: bool,
     toasts: ToastCenter,
     hud_editor: Option<HudEditorState>,
+    dashboard_theme: Option<Theme>,
 }
 
 struct DashboardData {
     in_world: bool,
+    hero_description: String,
     account: String,
     enabled_modules: u32,
     module_total: u32,
     unread: i32,
     featured: Vec<(String, String)>,
+    geometry: Vec<f32>,
+    palette: Vec<i32>,
 }
 
 const HUD_TOOLBAR_SETTINGS: ComponentId = ComponentId(310);
@@ -2351,6 +2355,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            dashboard_theme: None,
         }
     }
 
@@ -2388,6 +2393,7 @@ impl Session {
                 selected,
                 text_measurer,
             )),
+            dashboard_theme: None,
         }
     }
 
@@ -2398,13 +2404,245 @@ impl Session {
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         data: DashboardData,
     ) -> Self {
+        if data.geometry.len() == 72 && data.palette.len() == 22 {
+            return Self::dashboard_from_shared_spec(width, height, scale, text_measurer, data);
+        }
+        Self::dashboard_legacy(width, height, scale, text_measurer, data)
+    }
+
+    fn dashboard_from_shared_spec(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+        data: DashboardData,
+    ) -> Self {
         let DashboardData {
             in_world,
+            hero_description,
             account,
             enabled_modules,
             module_total,
             unread,
             featured,
+            geometry,
+            palette,
+        } = data;
+        const HERO: ComponentId = ComponentId(101);
+        const HERO_TITLE: ComponentId = ComponentId(102);
+        const HERO_ACTION: ComponentId = ComponentId(103);
+        const HERO_COPY: ComponentId = ComponentId(104);
+        const HERO_ACCENT: ComponentId = ComponentId(105);
+        const QUICK: ComponentId = ComponentId(106);
+        const SIDE: ComponentId = ComponentId(120);
+        const SESSION_HEADING: ComponentId = ComponentId(125);
+        const SESSION_DIVIDER: ComponentId = ComponentId(126);
+        const FEATURED_HEADING: ComponentId = ComponentId(127);
+
+        let rect = |index: usize| {
+            let offset = index * 4;
+            Rect::new(
+                geometry[offset],
+                geometry[offset + 1],
+                geometry[offset + 2],
+                geometry[offset + 3],
+            )
+        };
+        let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
+        let mut theme = Theme::maple_graphite();
+        theme.radius = [4.0, 6.0, 8.0];
+        theme.colors.background = color(13);
+        theme.colors.surface = color(1);
+        theme.colors.raised = color(2);
+        theme.colors.border = color(3);
+        theme.colors.border_focus = color(4);
+        theme.colors.text = color(5);
+        theme.colors.muted = color(6);
+        theme.colors.primary = color(7);
+        theme.colors.primary_hover = color(8);
+        theme.colors.primary_pressed = color(9);
+        theme.colors.selected = color(10);
+        theme.colors.danger = color(11);
+
+        let mut tree = UiTree::new(width, height, scale);
+        if let Some(text_measurer) = text_measurer {
+            tree.set_text_measurer(text_measurer);
+        }
+        tree.set_theme(theme);
+
+        let mut hero = Panel::new(HERO, "")
+            .with_surface(color(0), 8.0)
+            .with_shadow_spread(0.0);
+        hero.set_bounds(rect(0));
+        tree.add(None, Box::new(hero)).unwrap();
+        let mut accent = Panel::new(HERO_ACCENT, "")
+            .with_surface(color(7), 1.5)
+            .with_border_color(maple_ui_core::Color::TRANSPARENT)
+            .with_shadow_spread(0.0);
+        accent.set_bounds(rect(17));
+        tree.add(None, Box::new(accent)).unwrap();
+        let session_rect = rect(7);
+        if session_rect.width > 0.0 && session_rect.height > 0.0 {
+            let mut session = Panel::new(SIDE, "")
+                .with_surface(color(0), 8.0)
+                .with_shadow_spread(0.0);
+            session.set_bounds(session_rect);
+            tree.add(None, Box::new(session)).unwrap();
+        }
+
+        let title = if in_world {
+            "HUD editor"
+        } else {
+            "Multiplayer"
+        };
+        let title_rect = rect(0);
+        let action_rect = rect(1);
+        let title_y = title_rect.y + (title_rect.height - 26.0) / 2.0;
+        let mut heading = StatusLabel::new(HERO_TITLE, title)
+            .with_style(TextStyle::heading())
+            .with_color(color(5));
+        heading.set_bounds(Rect::new(
+            13.0,
+            title_y,
+            (action_rect.x - 25.0).max(0.0),
+            14.0,
+        ));
+        tree.add(None, Box::new(heading)).unwrap();
+        let mut subtitle = StatusLabel::new(HERO_COPY, hero_description)
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(6));
+        subtitle.set_bounds(Rect::new(
+            13.0,
+            title_y + 13.0,
+            (action_rect.x - 25.0).max(0.0),
+            9.0,
+        ));
+        tree.add(None, Box::new(subtitle)).unwrap();
+
+        let mut primary = Button::new(
+            HERO_ACTION,
+            if in_world {
+                "Edit HUD"
+            } else {
+                "Browse servers"
+            },
+        )
+        .with_style(ButtonStyle::Primary)
+        .with_primary_fill_color(color(20))
+        .with_primary_text_color(color(14));
+        primary = primary.with_primary_border_color(color(21));
+        primary.set_bounds(action_rect);
+        tree.add(None, Box::new(primary)).unwrap();
+
+        let mut quick = StatusLabel::new(QUICK, "QUICK ACCESS")
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(6));
+        quick.set_bounds(rect(2));
+        tree.add(None, Box::new(quick)).unwrap();
+
+        let labels = [
+            ("Settings", "Modules & keys", 8_u32, 2_i32),
+            ("Wardrobe", "Manage cosmetics", 2, 3),
+            ("Friends", "Friends and chat", 7, 4),
+            ("Edit HUD", "Arrange widgets", 27, 5),
+        ];
+        let mut actions = vec![(HERO_ACTION, 1)];
+        let mut seen_actions = HashMap::new();
+        for (index, (title, description, icon, action)) in labels.into_iter().enumerate() {
+            let id = ComponentId(110 + index as u64);
+            let mut card = ActionCard::new(id, icon, title, description);
+            card.set_bounds(rect(3 + index));
+            tree.add(None, Box::new(card)).unwrap();
+            actions.push((id, action));
+            seen_actions.insert(id, 0);
+        }
+
+        let mut session_heading = StatusLabel::new(SESSION_HEADING, "SESSION")
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(6));
+        session_heading.set_bounds(rect(8));
+        tree.add(None, Box::new(session_heading)).unwrap();
+        let mut divider = Divider::horizontal(SESSION_DIVIDER).with_color(color(15));
+        divider.set_bounds(rect(9));
+        tree.add(None, Box::new(divider)).unwrap();
+        let session_values = [
+            Some(("Minecraft", "1.21.11 · Fabric".to_owned())),
+            Some((
+                "Modules",
+                format!("{enabled_modules} of {module_total} enabled"),
+            )),
+            Some(("Maple account", account)),
+            (unread >= 0).then(|| ("Conversations", format!("{unread} unread"))),
+        ];
+        for (index, row) in session_values.into_iter().enumerate() {
+            if let Some((label, value)) = row {
+                let bounds = rect(10 + index);
+                if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                    continue;
+                }
+                let id = ComponentId(121 + index as u64);
+                let mut info = InfoRow::new(id, label, value);
+                info.set_bounds(bounds);
+                tree.add(None, Box::new(info)).unwrap();
+            }
+        }
+
+        let mut featured_heading = StatusLabel::new(FEATURED_HEADING, "FEATURED SERVERS")
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(6));
+        featured_heading.set_bounds(rect(14));
+        if rect(14).width > 0.0 && rect(14).height > 0.0 {
+            tree.add(None, Box::new(featured_heading)).unwrap();
+        }
+        for (index, (name, detail)) in featured.into_iter().take(2).enumerate() {
+            let bounds = rect(15 + index);
+            if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                continue;
+            }
+            let id = ComponentId(115 + index as u64);
+            let mut card = ActionCard::new(id, 22, name, detail);
+            card.set_bounds(bounds);
+            tree.add(None, Box::new(card)).unwrap();
+            actions.push((id, 6 + index as i32));
+            seen_actions.insert(id, 0);
+        }
+
+        let mut dialog = Dialog::new(ComponentId(199), "Maple", "");
+        dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        let mut toasts = ToastCenter::new(ComponentId(90));
+        toasts.set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
+        Self {
+            tree,
+            commands: CommandBuffer::new(),
+            dialog,
+            seen_dialog_activation: 0,
+            actions,
+            seen_actions,
+            pending_actions: VecDeque::new(),
+            dialog_scope: false,
+            toasts,
+            hud_editor: None,
+            dashboard_theme: Some(theme),
+        }
+    }
+
+    fn dashboard_legacy(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+        data: DashboardData,
+    ) -> Self {
+        let DashboardData {
+            in_world,
+            hero_description: _,
+            account,
+            enabled_modules,
+            module_total,
+            unread,
+            featured,
+            geometry: _,
+            palette: _,
         } = data;
         const ROOT: ComponentId = ComponentId(100);
         const HERO: ComponentId = ComponentId(101);
@@ -2697,6 +2935,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            dashboard_theme: None,
         }
     }
 
@@ -2753,15 +2992,17 @@ impl Session {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
-        let theme = if self
-            .tree
-            .component::<Dropdown>(DROPDOWN)
-            .is_some_and(|dropdown| dropdown.selected_index() == 1)
-        {
-            Theme::forest()
-        } else {
-            Theme::maple_graphite()
-        };
+        let theme = self.dashboard_theme.unwrap_or_else(|| {
+            if self
+                .tree
+                .component::<Dropdown>(DROPDOWN)
+                .is_some_and(|dropdown| dropdown.selected_index() == 1)
+            {
+                Theme::forest()
+            } else {
+                Theme::maple_graphite()
+            }
+        });
         self.tree.set_theme(theme);
         let activations = self
             .tree
@@ -3156,22 +3397,43 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     height: jint,
     scale: jfloat,
     in_world: jboolean,
+    hero_description: JString<'_>,
     account: JString<'_>,
     enabled_modules: jint,
     module_total: jint,
     unread: jint,
     featured: JObjectArray<'_>,
+    geometry: JFloatArray<'_>,
+    palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         let vm = env.get_java_vm().ok()?;
         let callback = env.new_global_ref(text_measurer).ok()?;
+        let hero_description: String = env.get_string(&hero_description).ok()?.into();
         let account: String = env.get_string(&account).ok()?.into();
         let values = java_strings(&mut env, &featured);
         let featured = values
             .chunks_exact(2)
             .map(|row| (row[0].clone(), row[1].clone()))
             .collect();
+        let geometry_len = env.get_array_length(&geometry).ok()? as usize;
+        let palette_len = env.get_array_length(&palette).ok()? as usize;
+        if geometry_len != 72 || palette_len != 22 {
+            return None;
+        }
+        let mut geometry_values = vec![0.0_f32; geometry_len];
+        let mut palette_values = vec![0_i32; palette_len];
+        env.get_float_array_region(&geometry, 0, &mut geometry_values)
+            .ok()?;
+        env.get_int_array_region(&palette, 0, &mut palette_values)
+            .ok()?;
+        if geometry_values
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 8192.0)
+        {
+            return None;
+        }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         sessions().lock().ok()?.insert(
             id,
@@ -3182,11 +3444,14 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 DashboardData {
                     in_world: in_world == JNI_TRUE,
+                    hero_description,
                     account,
                     enabled_modules: enabled_modules.max(0) as u32,
                     module_total: module_total.max(0) as u32,
                     unread,
                     featured,
+                    geometry: geometry_values,
+                    palette: palette_values,
                 },
             ),
         );
@@ -4584,11 +4849,59 @@ mod tests {
             None,
             DashboardData {
                 in_world: false,
+                hero_description: "Explore your saved and featured servers.".into(),
                 account: "A Maple player".into(),
                 enabled_modules: 7,
                 module_total: 12,
                 unread: 2,
                 featured: vec![("Featured world".into(), "Survival".into())],
+                geometry: {
+                    let rects = [
+                        [0.0, 0.0, 430.0, 64.0],
+                        [302.0, 18.0, 116.0, 28.0],
+                        [0.0, 69.0, 430.0, 10.0],
+                        [0.0, 83.0, 212.0, 48.0],
+                        [218.0, 83.0, 212.0, 48.0],
+                        [0.0, 137.0, 212.0, 48.0],
+                        [218.0, 137.0, 212.0, 48.0],
+                        [438.0, 72.0, 182.0, 168.0],
+                        [450.0, 84.0, 158.0, 9.0],
+                        [450.0, 99.0, 158.0, 1.0],
+                        [450.0, 108.0, 158.0, 30.0],
+                        [450.0, 142.0, 158.0, 30.0],
+                        [450.0, 176.0, 158.0, 30.0],
+                        [450.0, 210.0, 158.0, 26.0],
+                        [0.0, 193.0, 430.0, 10.0],
+                        [0.0, 207.0, 430.0, 28.0],
+                        [0.0, 239.0, 0.0, 0.0],
+                        [1.0, 10.0, 3.0, 44.0],
+                    ];
+                    rects.into_iter().flatten().collect()
+                },
+                palette: vec![
+                    0xFF191C21u32 as i32,
+                    0xFF262A31u32 as i32,
+                    0xFF30353Du32 as i32,
+                    0x24464F58,
+                    0x528EA0B2,
+                    0xFFF3F1E9u32 as i32,
+                    0xFFB5B8BEu32 as i32,
+                    0xFFE25303u32 as i32,
+                    0xFFFF9A57u32 as i32,
+                    0xFFB94000u32 as i32,
+                    0xFF4B3327u32 as i32,
+                    0xFFEF5350u32 as i32,
+                    0xFF2D1619u32 as i32,
+                    0xFF25292Fu32 as i32,
+                    0xFF171717u32 as i32,
+                    0x1EFFFFFF,
+                    0xFF25292Fu32 as i32,
+                    0xFF25292Fu32 as i32,
+                    0xFF30343Bu32 as i32,
+                    0xFF78A487u32 as i32,
+                    0xF5E25303u32 as i32,
+                    0x38FFFFFFu32 as i32,
+                ],
             },
         );
         assert!(session.tree.component::<Panel>(ComponentId(101)).is_some());
