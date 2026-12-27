@@ -187,14 +187,26 @@ struct Session {
 
 struct DashboardData {
     in_world: bool,
+    hero_title: String,
     hero_description: String,
+    primary_action: String,
+    runtime_label: String,
     account: String,
     enabled_modules: u32,
     module_total: u32,
     unread: i32,
+    quick_actions: Vec<DashboardAction>,
     featured: Vec<(String, String)>,
     geometry: Vec<f32>,
     palette: Vec<i32>,
+}
+
+struct DashboardAction {
+    id: i32,
+    icon: u32,
+    title: String,
+    description: String,
+    enabled: bool,
 }
 
 const HUD_TOOLBAR_SETTINGS: ComponentId = ComponentId(310);
@@ -2430,12 +2442,16 @@ impl Session {
         data: DashboardData,
     ) -> Self {
         let DashboardData {
-            in_world,
+            in_world: _,
+            hero_title,
             hero_description,
+            primary_action,
+            runtime_label,
             account,
             enabled_modules,
             module_total,
             unread,
+            quick_actions,
             featured,
             geometry,
             palette,
@@ -2509,15 +2525,10 @@ impl Session {
             tree.add(None, Box::new(session)).unwrap();
         }
 
-        let title = if in_world {
-            "HUD editor"
-        } else {
-            "Multiplayer"
-        };
         let title_rect = rect(0);
         let action_rect = rect(1);
         let title_y = title_rect.y + (title_rect.height - 26.0) / 2.0;
-        let mut heading = StatusLabel::new(HERO_TITLE, title)
+        let mut heading = StatusLabel::new(HERO_TITLE, hero_title)
             .with_style(TextStyle::heading())
             .with_color(color(5));
         heading.set_bounds(Rect::new(
@@ -2538,17 +2549,10 @@ impl Session {
         ));
         tree.add(None, Box::new(subtitle)).unwrap();
 
-        let mut primary = Button::new(
-            HERO_ACTION,
-            if in_world {
-                "Edit HUD"
-            } else {
-                "Browse servers"
-            },
-        )
-        .with_style(ButtonStyle::Primary)
-        .with_primary_fill_color(color(20))
-        .with_primary_text_color(color(14));
+        let mut primary = Button::new(HERO_ACTION, primary_action)
+            .with_style(ButtonStyle::Primary)
+            .with_primary_fill_color(color(20))
+            .with_primary_text_color(color(14));
         primary = primary.with_primary_border_color(color(21));
         primary.set_bounds(action_rect);
         tree.add(None, Box::new(primary)).unwrap();
@@ -2559,20 +2563,24 @@ impl Session {
         quick.set_bounds(rect(2));
         tree.add(None, Box::new(quick)).unwrap();
 
-        let labels = [
-            ("Settings", "Modules & keys", 8_u32, 2_i32),
-            ("Wardrobe", "Manage cosmetics", 2, 3),
-            ("Friends", "Friends and chat", 7, 4),
-            ("Edit HUD", "Arrange widgets", 27, 5),
-        ];
         let mut actions = vec![(HERO_ACTION, 1)];
         let mut seen_actions = HashMap::new();
-        for (index, (title, description, icon, action)) in labels.into_iter().enumerate() {
+        for (index, action) in quick_actions.into_iter().take(4).enumerate() {
             let id = ComponentId(110 + index as u64);
-            let mut card = ActionCard::new(id, icon, title, description);
+            let mut card = ActionCard::new(
+                id,
+                action.icon,
+                action.title,
+                if action.enabled {
+                    action.description
+                } else {
+                    "Unavailable on this adapter".to_owned()
+                },
+            );
+            card.set_disabled(!action.enabled);
             card.set_bounds(rect(3 + index));
             tree.add(None, Box::new(card)).unwrap();
-            actions.push((id, action));
+            actions.push((id, action.id));
             seen_actions.insert(id, 0);
         }
 
@@ -2591,7 +2599,7 @@ impl Session {
             tree.add(None, Box::new(divider)).unwrap();
         }
         let session_values = [
-            Some(("Minecraft", "1.21.11 · Fabric".to_owned())),
+            Some(("Minecraft", runtime_label)),
             Some((
                 "Modules",
                 format!("{enabled_modules} of {module_total} enabled"),
@@ -2660,11 +2668,15 @@ impl Session {
     ) -> Self {
         let DashboardData {
             in_world,
-            hero_description: _,
+            hero_title,
+            hero_description,
+            primary_action,
+            runtime_label,
             account,
             enabled_modules,
             module_total,
             unread,
+            quick_actions,
             featured,
             geometry: _,
             palette: _,
@@ -2695,18 +2707,8 @@ impl Session {
         tree.set_theme(Theme::default());
         tree.add(None, Box::new(Container::new(ROOT))).unwrap();
         tree.set_container_layout(ROOT, ContainerLayout::column(8.0));
-        tree.add(
-            Some(ROOT),
-            Box::new(Panel::new(
-                HERO,
-                if in_world {
-                    "HUD EDITOR"
-                } else {
-                    "MULTIPLAYER"
-                },
-            )),
-        )
-        .unwrap();
+        tree.add(Some(ROOT), Box::new(Panel::new(HERO, hero_title)))
+            .unwrap();
         tree.set_layout_item(HERO, LayoutItem::fixed(width, hero_height));
         tree.set_container_layout(
             HERO,
@@ -2721,14 +2723,7 @@ impl Session {
         );
         tree.add(
             Some(HERO),
-            Box::new(StatusLabel::new(
-                HERO_COPY,
-                if in_world {
-                    "Arrange your on-screen widgets."
-                } else {
-                    "Explore your saved and featured servers."
-                },
-            )),
+            Box::new(StatusLabel::new(HERO_COPY, hero_description)),
         )
         .unwrap();
         tree.set_layout_item(
@@ -2741,14 +2736,7 @@ impl Session {
         );
         tree.add(
             Some(HERO),
-            Box::new(Button::new(
-                HERO_ACTION,
-                if in_world {
-                    "Edit HUD"
-                } else {
-                    "Browse servers"
-                },
-            )),
+            Box::new(Button::new(HERO_ACTION, primary_action)),
         )
         .unwrap();
         tree.set_layout_item(HERO_ACTION, LayoutItem::fixed(104.0, 28.0));
@@ -2807,12 +2795,6 @@ impl Session {
                 bottom: 8.0,
             }),
         );
-        let labels = [
-            ("Settings", "Modules & keys", 8_u32, 2_i32),
-            ("Wardrobe", "Manage cosmetics", 2, 3),
-            ("Friends", "Friends and chat", 7, 4),
-            ("Edit HUD", "Arrange widgets", 27, 5),
-        ];
         let mut actions = vec![(HERO_ACTION, 1)];
         let mut seen_actions = HashMap::new();
         for row in 0..row_count {
@@ -2831,13 +2813,29 @@ impl Session {
             let items_per_row = if two_columns { 2 } else { 1 };
             for column in 0..items_per_row {
                 let index = row * items_per_row + column;
-                let (title, description, icon, action) = labels[index];
+                let Some(action) = quick_actions.get(index) else {
+                    continue;
+                };
                 let id = ComponentId(110 + index as u64);
                 tree.add(
                     Some(row_id),
-                    Box::new(ActionCard::new(id, icon, title, description)),
+                    Box::new(ActionCard::new(
+                        id,
+                        action.icon,
+                        action.title.clone(),
+                        if action.enabled {
+                            action.description.clone()
+                        } else {
+                            "Unavailable on this adapter".to_owned()
+                        },
+                    )),
                 )
                 .unwrap();
+                if !action.enabled {
+                    tree.component_mut::<ActionCard>(id)
+                        .unwrap()
+                        .set_disabled(true);
+                }
                 tree.set_layout_item(
                     id,
                     LayoutItem {
@@ -2846,7 +2844,7 @@ impl Session {
                         ..LayoutItem::default()
                     },
                 );
-                actions.push((id, action));
+                actions.push((id, action.id));
                 seen_actions.insert(id, 0);
             }
         }
@@ -2920,7 +2918,7 @@ impl Session {
                     .clipped(true),
             );
             let mut rows = vec![
-                ("Minecraft", "1.21.11 · Fabric".to_owned()),
+                ("Minecraft", runtime_label),
                 (
                     "Modules",
                     format!("{enabled_modules} of {module_total} enabled"),
@@ -3386,6 +3384,14 @@ fn with_session<R>(id: jlong, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeApiVersion(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    3
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreate(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -3422,12 +3428,19 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     height: jint,
     scale: jfloat,
     in_world: jboolean,
+    hero_title: JString<'_>,
     hero_description: JString<'_>,
+    primary_action: JString<'_>,
+    runtime_label: JString<'_>,
     account: JString<'_>,
     enabled_modules: jint,
     module_total: jint,
     unread: jint,
     featured: JObjectArray<'_>,
+    action_rows: JObjectArray<'_>,
+    action_ids: JIntArray<'_>,
+    action_icons: JIntArray<'_>,
+    action_enabled: JIntArray<'_>,
     geometry: JFloatArray<'_>,
     palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
@@ -3435,20 +3448,42 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     catch_unwind(AssertUnwindSafe(|| {
         let vm = env.get_java_vm().ok()?;
         let callback = env.new_global_ref(text_measurer).ok()?;
+        let hero_title: String = env.get_string(&hero_title).ok()?.into();
         let hero_description: String = env.get_string(&hero_description).ok()?.into();
+        let primary_action: String = env.get_string(&primary_action).ok()?.into();
+        let runtime_label: String = env.get_string(&runtime_label).ok()?.into();
         let account: String = env.get_string(&account).ok()?.into();
         let values = java_strings(&mut env, &featured);
         let featured = values
             .chunks_exact(2)
             .map(|row| (row[0].clone(), row[1].clone()))
             .collect();
+        let action_text = java_strings(&mut env, &action_rows);
+        let action_count = env.get_array_length(&action_ids).ok()? as usize;
+        let icon_count = env.get_array_length(&action_icons).ok()? as usize;
+        let enabled_count = env.get_array_length(&action_enabled).ok()? as usize;
         let geometry_len = env.get_array_length(&geometry).ok()? as usize;
         let palette_len = env.get_array_length(&palette).ok()? as usize;
-        if geometry_len != 72 || palette_len != 22 {
+        if action_text.len() != 8
+            || action_count != 4
+            || icon_count != 4
+            || enabled_count != 4
+            || geometry_len != 72
+            || palette_len != 22
+        {
             return None;
         }
+        let mut action_id_values = vec![0_i32; action_count];
+        let mut action_icon_values = vec![0_i32; icon_count];
+        let mut action_enabled_values = vec![0_i32; enabled_count];
         let mut geometry_values = vec![0.0_f32; geometry_len];
         let mut palette_values = vec![0_i32; palette_len];
+        env.get_int_array_region(&action_ids, 0, &mut action_id_values)
+            .ok()?;
+        env.get_int_array_region(&action_icons, 0, &mut action_icon_values)
+            .ok()?;
+        env.get_int_array_region(&action_enabled, 0, &mut action_enabled_values)
+            .ok()?;
         env.get_float_array_region(&geometry, 0, &mut geometry_values)
             .ok()?;
         env.get_int_array_region(&palette, 0, &mut palette_values)
@@ -3459,6 +3494,22 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         {
             return None;
         }
+        if action_id_values.iter().any(|value| *value <= 0)
+            || action_icon_values
+                .iter()
+                .any(|value| !(0..64).contains(value))
+        {
+            return None;
+        }
+        let quick_actions = (0..4)
+            .map(|index| DashboardAction {
+                id: action_id_values[index],
+                icon: action_icon_values[index] as u32,
+                title: action_text[index * 2].clone(),
+                description: action_text[index * 2 + 1].clone(),
+                enabled: action_enabled_values[index] != 0,
+            })
+            .collect();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         sessions().lock().ok()?.insert(
             id,
@@ -3469,11 +3520,15 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 DashboardData {
                     in_world: in_world == JNI_TRUE,
+                    hero_title,
                     hero_description,
+                    primary_action,
+                    runtime_label,
                     account,
                     enabled_modules: enabled_modules.max(0) as u32,
                     module_total: module_total.max(0) as u32,
                     unread,
+                    quick_actions,
                     featured,
                     geometry: geometry_values,
                     palette: palette_values,
@@ -4047,6 +4102,39 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
 mod tests {
     use super::*;
     use maple_ui_components::TextField;
+
+    fn dashboard_actions() -> Vec<DashboardAction> {
+        vec![
+            DashboardAction {
+                id: 2,
+                icon: 8,
+                title: "Settings".into(),
+                description: "Modules & keys".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 3,
+                icon: 2,
+                title: "Wardrobe".into(),
+                description: "Manage cosmetics".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 4,
+                icon: 7,
+                title: "Friends".into(),
+                description: "Friends and chat".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 5,
+                icon: 27,
+                title: "Edit HUD".into(),
+                description: "Arrange widgets".into(),
+                enabled: true,
+            },
+        ]
+    }
 
     fn hud_session() -> Session {
         Session::hud_editor(
@@ -4875,11 +4963,15 @@ mod tests {
             None,
             DashboardData {
                 in_world: false,
+                hero_title: "Multiplayer".into(),
                 hero_description: "Explore your saved and featured servers.".into(),
+                primary_action: "Browse servers".into(),
+                runtime_label: "1.8.9 · Legacy Fabric".into(),
                 account: "A Maple player".into(),
                 enabled_modules: 7,
                 module_total: 12,
                 unread: 2,
+                quick_actions: dashboard_actions(),
                 featured: vec![("Featured world".into(), "Survival".into())],
                 geometry: {
                     let rects = [
@@ -4939,7 +5031,12 @@ mod tests {
             .tree
             .component::<InfoRow>(ComponentId(121))
             .is_some());
-        assert!(session.render(0.0, 0.0).len() > 100);
+        let frame = session.render(0.0, 0.0);
+        assert!(frame.len() > 100);
+        let runtime_label = "1.8.9 · Legacy Fabric".as_bytes();
+        assert!(frame
+            .windows(runtime_label.len())
+            .any(|window| window == runtime_label));
 
         let hero = session
             .tree
@@ -4974,11 +5071,15 @@ mod tests {
             None,
             DashboardData {
                 in_world: false,
+                hero_title: "Multiplayer".into(),
                 hero_description: "Saved and featured servers.".into(),
+                primary_action: "Browse servers".into(),
+                runtime_label: "1.21.11 · Fabric".into(),
                 account: "Player".into(),
                 enabled_modules: 1,
                 module_total: 1,
                 unread: 0,
+                quick_actions: dashboard_actions(),
                 featured: Vec::new(),
                 geometry: vec![0.0; 72],
                 palette: vec![0; 22],
