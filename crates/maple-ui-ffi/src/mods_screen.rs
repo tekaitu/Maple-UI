@@ -391,10 +391,7 @@ impl ModsScreen {
             .with_surface(background, self.tree.context().theme().corner_radius(1))
             .with_shadow_spread(0.0);
         if !compact {
-            sidebar = sidebar
-                .with_icon(TextureHandle(1))
-                .with_icon_tint(self.tree.context().theme().colors.primary)
-                .with_title_y(8.0);
+            sidebar = sidebar.with_icon(TextureHandle(1)).with_title_y(8.0);
         }
         self.add(
             WINDOW,

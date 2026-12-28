@@ -147,7 +147,8 @@ impl Component for Panel {
         let title_y = self.title_y.unwrap_or_else(|| theme.spacing(1));
         if let Some(icon) = self.icon {
             let icon_y = if has_title {
-                self.bounds.y + 7.0
+                // Level with the capitals of the title.
+                self.bounds.y + title_y - 4.5
             } else {
                 self.bounds.y + (self.bounds.height - 15.0) * 0.5
             };
