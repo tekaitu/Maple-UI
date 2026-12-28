@@ -22,9 +22,9 @@ use maple_ui_components::{
     Slider, StatusLabel, Switch, Tabs, TextField, ToastCenter, ToastTone, Tooltip, VirtualList,
 };
 use maple_ui_core::{
-    Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
-    LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle, TextureHandle,
-    Theme, UiEvent, UiTree,
+    website_tokens, Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension,
+    FontMetrics, Key, LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle,
+    TextureHandle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -218,6 +218,11 @@ const HUD_ACTION_CUSTOMIZE: ComponentId = ComponentId(320);
 const HUD_ACTION_ENABLE: ComponentId = ComponentId(321);
 const HUD_ACTION_LOCK: ComponentId = ComponentId(322);
 const HUD_ACTION_REMOVE: ComponentId = ComponentId(323);
+const HUD_ACTION_PANEL: ComponentId = ComponentId(346);
+const HUD_ACTION_CUSTOMIZE_TOOLTIP: ComponentId = ComponentId(347);
+const HUD_ACTION_ENABLE_TOOLTIP: ComponentId = ComponentId(348);
+const HUD_ACTION_LOCK_TOOLTIP: ComponentId = ComponentId(349);
+const HUD_ACTION_REMOVE_TOOLTIP: ComponentId = ComponentId(350);
 const HUD_SEARCH: ComponentId = ComponentId(330);
 const HUD_LIST: ComponentId = ComponentId(331);
 const HUD_RESTORE: ComponentId = ComponentId(332);
@@ -229,6 +234,13 @@ const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
 const HUD_SETTINGS_LIST: ComponentId = ComponentId(343);
 const HUD_SETTINGS_CONTROL: ComponentId = ComponentId(344);
 const HUD_CONTEXT_MENU: ComponentId = ComponentId(345);
+const ICON_DELETE: u32 = 17;
+const ICON_SETTINGS: u32 = 8;
+const ICON_COSMETICS: u32 = 2;
+const ICON_CHAT: u32 = 7;
+const ICON_EYE: u32 = 26;
+const ICON_EYE_OFF: u32 = 57;
+const ICON_LOCK: u32 = 53;
 
 #[derive(Clone)]
 struct HudEditorItem {
@@ -238,7 +250,6 @@ struct HudEditorItem {
     enabled: bool,
     removed: bool,
     locked: bool,
-    resizable: bool,
 }
 
 /// Production HUD editor state. Minecraft owns widget contents and configuration writes;
@@ -278,11 +289,13 @@ impl HudEditorState {
         width: f32,
         height: f32,
         scale: f32,
+        theme: Theme,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
         let mut tree = UiTree::new(width, height, scale);
+        tree.set_theme(theme);
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
         }
@@ -357,17 +370,59 @@ impl HudEditorState {
                 .with_icon(TextureHandle(1))
                 .with_backdrop_blur(4.0),
         );
+        self.add(Panel::new(HUD_ACTION_PANEL, "").with_shadow_spread(6.0));
         self.add(Panel::new(HUD_LIST_PANEL, "WIDGETS").with_backdrop_blur(4.0));
         self.add(Panel::new(HUD_SETTINGS_PANEL, "WIDGET SETTINGS").with_backdrop_blur(4.0));
         self.add(Button::new(HUD_TOOLBAR_SETTINGS, "Settings").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_TOOLBAR_WIDGETS, "Widgets").with_style(ButtonStyle::Tonal));
-        self.add(Button::new(HUD_TOOLBAR_SOCIAL, "Friends").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics").with_style(ButtonStyle::Subtle));
+        self.add(
+            Button::new(HUD_TOOLBAR_SOCIAL, "Friends")
+                .with_atlas_icon(ICON_CHAT)
+                .with_atlas_icon_extent(10.0)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics")
+                .with_atlas_icon(ICON_COSMETICS)
+                .with_atlas_icon_extent(10.0)
+                .with_style(ButtonStyle::Subtle),
+        );
         self.add(Button::new(HUD_TOOLBAR_DONE, "Done").with_style(ButtonStyle::Primary));
-        self.add(Button::new(HUD_ACTION_CUSTOMIZE, "Options").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_ACTION_ENABLE, "Disable").with_style(ButtonStyle::Tonal));
-        self.add(Button::new(HUD_ACTION_LOCK, "Lock").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_ACTION_REMOVE, "Remove").with_style(ButtonStyle::Danger));
+        self.add(
+            Button::new(HUD_ACTION_CUSTOMIZE, "Widget settings")
+                .with_atlas_icon(ICON_SETTINGS)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_ENABLE, "Toggle widget visibility")
+                .with_atlas_icon(ICON_EYE)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_LOCK, "Toggle widget position lock")
+                .with_atlas_icon(ICON_LOCK)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_REMOVE, "Remove widget")
+                .with_atlas_icon(ICON_DELETE)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_CUSTOMIZE_TOOLTIP, "Widget settings")
+                .for_focus(HUD_ACTION_CUSTOMIZE),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_ENABLE_TOOLTIP, "Toggle widget visibility")
+                .for_focus(HUD_ACTION_ENABLE),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_LOCK_TOOLTIP, "Lock or unlock widget position")
+                .for_focus(HUD_ACTION_LOCK),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_REMOVE_TOOLTIP, "Remove widget").for_focus(HUD_ACTION_REMOVE),
+        );
         self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
         self.add(Button::new(HUD_RESTORE, "Remove / restore").with_style(ButtonStyle::Tonal));
@@ -389,45 +444,64 @@ impl HudEditorState {
     }
 
     fn layout(&mut self, width: f32, height: f32) {
-        self.tree.set_theme(Theme::default());
-        let top_y = 8.0;
-        let bottom_y = (height - 44.0).max(8.0);
+        let compact = width < website_tokens::MINECRAFT_HUD_EDITOR_COMPACT_BREAKPOINT_WIDTH
+            || height < website_tokens::MINECRAFT_HUD_EDITOR_COMPACT_BREAKPOINT_HEIGHT;
+        let margin = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_MARGIN;
+        let compact_margin = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_SIDE_MARGIN;
+        let minimum_width = 56.0;
+        let available_width = (width - compact_margin * 2.0).max(minimum_width);
+        let panel_width = if compact {
+            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_WIDTH.min(available_width)
+        } else {
+            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_WIDTH
+                .min((width - margin * 2.0).max(minimum_width))
+        };
+        let panel_x = ((width - panel_width) * 0.5).max(compact_margin);
+        let panel_height = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_HEIGHT;
+        let button_height = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_HEIGHT;
+        let top_y = margin;
+        let bottom_y = (height - margin - panel_height).max(margin);
         let overlap_count = |y: f32, items: &[HudEditorItem]| {
             items
                 .iter()
                 .filter(|item| {
                     !item.removed
-                        && item.bounds.x < width * 0.5 + 152.0
-                        && item.bounds.x + item.bounds.width > width * 0.5 - 152.0
-                        && item.bounds.y < y + 36.0
+                        && item.bounds.x < panel_x + panel_width
+                        && item.bounds.x + item.bounds.width > panel_x
+                        && item.bounds.y < y + panel_height
                         && item.bounds.y + item.bounds.height > y
                 })
                 .count()
         };
-        let bar_y = if overlap_count(bottom_y, &self.items) < overlap_count(top_y, &self.items) {
+        // Match the Java fallback's tie-break: prefer the bottom dock when both edges are equally clear.
+        // This keeps the editor chrome in the same place on an empty HUD and avoids a renderer-dependent jump.
+        let bar_y = if overlap_count(bottom_y, &self.items) <= overlap_count(top_y, &self.items) {
             bottom_y
         } else {
             top_y
         };
-        let panel_width = width.clamp(56.0, 340.0) - 16.0;
-        let panel_x = ((width - panel_width) * 0.5).max(8.0);
         self.tree.set_bounds(
             HUD_TOOLBAR_PANEL,
-            Rect::new(panel_x, bar_y, panel_width, 38.0),
+            Rect::new(panel_x, bar_y, panel_width, panel_height),
         );
-        let toolbar = Rect::new(
-            panel_x + 32.0,
-            bar_y + 7.0,
-            (panel_width - 40.0).max(0.0),
-            24.0,
-        );
-        let compact = toolbar.width < 280.0;
-        let gap = 4.0;
-        let widths = if compact {
-            [46.0, 44.0, 40.0, 48.0, 40.0]
+        let button_widths = if compact {
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_COMPACT_WIDTH,
+            ]
         } else {
-            [58.0, 54.0, 48.0, 62.0, 46.0]
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_WIDTH,
+            ]
         };
+        let gap = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_GAP;
         let labels = [
             HUD_TOOLBAR_SETTINGS,
             HUD_TOOLBAR_WIDGETS,
@@ -435,14 +509,18 @@ impl HudEditorState {
             HUD_TOOLBAR_COSMETICS,
             HUD_TOOLBAR_DONE,
         ];
-        let base_width: f32 = widths.iter().sum();
-        let fit = ((toolbar.width - gap * 4.0) / base_width).clamp(0.5, 1.0);
-        let widths = widths.map(|button_width| button_width * fit);
-        let total: f32 = widths.iter().sum::<f32>() + gap * 4.0;
-        let mut x = toolbar.x + (toolbar.width - total).max(0.0) * 0.5;
-        for (id, button_width) in labels.into_iter().zip(widths) {
+        let mut x = panel_x + website_tokens::MINECRAFT_HUD_EDITOR_DOCK_CONTENT_INSET;
+        let button_y = bar_y + (panel_height - button_height) * 0.5;
+        let palette = self.tree.context().theme().colors;
+        for (id, button_width) in labels.into_iter().zip(button_widths) {
             self.tree
-                .set_bounds(id, Rect::new(x, toolbar.y, button_width, toolbar.height));
+                .set_bounds(id, Rect::new(x, button_y, button_width, button_height));
+            if id == HUD_TOOLBAR_SOCIAL || id == HUD_TOOLBAR_COSMETICS {
+                if let Some(button) = self.tree.component_mut::<Button>(id) {
+                    button.set_atlas_icon_color(palette.muted);
+                    button.set_atlas_icon_hover_color(palette.text);
+                }
+            }
             x += button_width + gap;
         }
 
@@ -509,6 +587,11 @@ impl HudEditorState {
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
                 HUD_ACTION_REMOVE,
+                HUD_ACTION_PANEL,
+                HUD_ACTION_CUSTOMIZE_TOOLTIP,
+                HUD_ACTION_ENABLE_TOOLTIP,
+                HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_REMOVE_TOOLTIP,
                 HUD_RESET_POSITION,
                 HUD_RESET_OPTIONS,
             ] {
@@ -530,33 +613,68 @@ impl HudEditorState {
             return;
         };
         let item = &self.items[index];
-        let tool_width = if item.resizable { 214.0 } else { 168.0 };
-        let tool_x = item
-            .bounds
-            .x
-            .clamp(6.0, (width - tool_width - 6.0).max(6.0));
-        let tool_y = if item.bounds.y >= 40.0 {
-            item.bounds.y - 30.0
-        } else {
-            (item.bounds.y + item.bounds.height + 8.0).min(height - 30.0)
-        };
-        let mut action_x = tool_x;
-        for (id, bw) in [
-            (HUD_ACTION_CUSTOMIZE, 48.0),
-            (HUD_ACTION_ENABLE, 56.0),
-            (HUD_ACTION_LOCK, 44.0),
-            (HUD_ACTION_REMOVE, 54.0),
-        ] {
-            self.tree.set_bounds(
-                id,
-                Rect::new(
-                    action_x,
-                    tool_y.max(52.0).min((height - 32.0).max(52.0)),
-                    bw,
-                    24.0,
-                ),
+        let toolbar_width = 69.0;
+        let toolbar_height = 19.0;
+        let obstacles = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(other, candidate)| *other != index && !candidate.removed)
+            .map(|(_, candidate)| candidate.bounds)
+            .collect::<Vec<_>>();
+        let toolbar = hud_toolbar_bounds(
+            item.bounds,
+            toolbar_width,
+            toolbar_height,
+            width,
+            height,
+            &obstacles,
+        );
+        self.tree.set_bounds(HUD_ACTION_PANEL, toolbar);
+        let action_ids = [
+            HUD_ACTION_CUSTOMIZE,
+            HUD_ACTION_ENABLE,
+            HUD_ACTION_LOCK,
+            HUD_ACTION_REMOVE,
+        ];
+        let action_tooltips = [
+            HUD_ACTION_CUSTOMIZE_TOOLTIP,
+            HUD_ACTION_ENABLE_TOOLTIP,
+            HUD_ACTION_LOCK_TOOLTIP,
+            HUD_ACTION_REMOVE_TOOLTIP,
+        ];
+        let colors = self.tree.context().theme().colors;
+        for (slot, (id, tooltip_id)) in action_ids.into_iter().zip(action_tooltips).enumerate() {
+            let bounds = Rect::new(
+                toolbar.x + 4.0 + slot as f32 * 16.0,
+                toolbar.y + 3.0,
+                13.0,
+                13.0,
             );
-            action_x += bw + 4.0;
+            self.tree.set_bounds(id, bounds);
+            self.tree.set_bounds(tooltip_id, bounds);
+            if let Some(button) = self.tree.component_mut::<Button>(id) {
+                button.set_atlas_icon(match slot {
+                    0 => ICON_SETTINGS,
+                    1 if item.enabled => ICON_EYE,
+                    1 => ICON_EYE_OFF,
+                    2 => ICON_LOCK,
+                    _ => ICON_DELETE,
+                });
+                button.set_atlas_icon_color(if slot == 2 && item.locked {
+                    colors.primary
+                } else {
+                    colors.muted
+                });
+                button.set_atlas_icon_hover_color(if slot == 3 {
+                    colors.danger
+                } else if slot == 2 && item.locked {
+                    colors.primary_hover
+                } else {
+                    colors.text
+                });
+                button.set_selected(slot == 2 && item.locked);
+            }
         }
         self.tree.set_bounds(HUD_RESET_POSITION, hidden);
         self.tree.set_bounds(HUD_RESET_OPTIONS, hidden);
@@ -607,6 +725,11 @@ impl HudEditorState {
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
                 HUD_ACTION_REMOVE,
+                HUD_ACTION_PANEL,
+                HUD_ACTION_CUSTOMIZE_TOOLTIP,
+                HUD_ACTION_ENABLE_TOOLTIP,
+                HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_REMOVE_TOOLTIP,
             ] {
                 self.tree.set_bounds(id, hidden);
             }
@@ -941,7 +1064,6 @@ impl HudEditorState {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
-        self.tree.set_theme(Theme::default());
         self.commands.clear();
         self.tree.paint(&mut self.commands);
         if self.resize_dialog.is_open() {
@@ -1515,7 +1637,7 @@ impl HudEditorState {
         enabled: bool,
         removed: bool,
         locked: bool,
-        resizable: bool,
+        _resizable: bool,
     ) {
         if index >= self.items.len() {
             return;
@@ -1525,7 +1647,6 @@ impl HudEditorState {
             enabled,
             removed,
             locked,
-            resizable,
             ..self.items[index].clone()
         };
         self.last_bounds[index] = bounds;
@@ -1552,6 +1673,73 @@ struct HudSetting {
     max: f32,
     step: f32,
     active: bool,
+}
+
+fn hud_rect_overlap(a: Rect, b: Rect) -> f32 {
+    ((a.x + a.width).min(b.x + b.width) - a.x.max(b.x)).max(0.0)
+        * ((a.y + a.height).min(b.y + b.height) - a.y.max(b.y)).max(0.0)
+}
+
+/// Mirrors the Minecraft adapter's compact selection toolbar placement order and collision scoring.
+fn hud_toolbar_bounds(
+    widget: Rect,
+    toolbar_width: f32,
+    toolbar_height: f32,
+    screen_width: f32,
+    screen_height: f32,
+    obstacles: &[Rect],
+) -> Rect {
+    let gap = 6.0;
+    let center_x = widget.x + (widget.width - toolbar_width) * 0.5;
+    let center_y = widget.y + (widget.height - toolbar_height) * 0.5;
+    let candidates = [
+        Rect::new(
+            center_x,
+            widget.y + widget.height + gap,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            widget.x + widget.width + gap,
+            center_y,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            widget.x - toolbar_width - gap,
+            center_y,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            center_x,
+            widget.y - toolbar_height - gap,
+            toolbar_width,
+            toolbar_height,
+        ),
+    ];
+    let mut best = Rect::default();
+    let mut best_score = f32::INFINITY;
+    for candidate in candidates {
+        let x = candidate
+            .x
+            .clamp(4.0, (screen_width - toolbar_width - 4.0).max(4.0));
+        let y = candidate
+            .y
+            .clamp(4.0, (screen_height - toolbar_height - 4.0).max(4.0));
+        let bounded = Rect::new(x, y, toolbar_width, toolbar_height);
+        let overlap = obstacles
+            .iter()
+            .fold(hud_rect_overlap(bounded, widget), |total, obstacle| {
+                total + hud_rect_overlap(bounded, *obstacle)
+            });
+        let score = overlap * 10.0 + (x - candidate.x).abs() + (y - candidate.y).abs();
+        if score < best_score {
+            best = bounded;
+            best_score = score;
+        }
+    }
+    best
 }
 
 fn parse_maple_color(value: &str) -> maple_ui_core::Color {
@@ -2387,6 +2575,7 @@ impl Session {
         width: f32,
         height: f32,
         scale: f32,
+        theme: Theme,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
@@ -2413,6 +2602,7 @@ impl Session {
                 width,
                 height,
                 scale,
+                theme,
                 items,
                 selected,
                 text_measurer,
@@ -3554,6 +3744,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     geometry: JFloatArray<'_>,
     states: JIntArray<'_>,
     selected: jint,
+    palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
@@ -3563,19 +3754,38 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         let labels = java_strings(&mut env, &widget_labels);
         let geometry_len = env.get_array_length(&geometry).ok()? as usize;
         let state_len = env.get_array_length(&states).ok()? as usize;
+        let palette_len = env.get_array_length(&palette).ok()? as usize;
         if ids.len() != labels.len()
             || ids.len() > 2048
             || geometry_len != ids.len() * 4
             || state_len != ids.len()
+            || palette_len != 22
         {
             return None;
         }
         let mut geometry_values = vec![0.0_f32; geometry_len];
         let mut state_values = vec![0_i32; state_len];
+        let mut palette_values = vec![0_i32; palette_len];
         env.get_float_array_region(&geometry, 0, &mut geometry_values)
             .ok()?;
         env.get_int_array_region(&states, 0, &mut state_values)
             .ok()?;
+        env.get_int_array_region(&palette, 0, &mut palette_values)
+            .ok()?;
+        let color = |index: usize| maple_ui_core::Color(palette_values[index] as u32);
+        let mut theme = Theme::maple_graphite();
+        theme.colors.background = color(13);
+        theme.colors.surface = color(1);
+        theme.colors.raised = color(2);
+        theme.colors.border = color(3);
+        theme.colors.border_focus = color(4);
+        theme.colors.text = color(5);
+        theme.colors.muted = color(6);
+        theme.colors.primary = color(7);
+        theme.colors.primary_hover = color(8);
+        theme.colors.primary_pressed = color(9);
+        theme.colors.selected = color(10);
+        theme.colors.danger = color(11);
         let items = ids
             .into_iter()
             .zip(labels)
@@ -3594,7 +3804,6 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                     enabled: state_values[index] & 1 != 0,
                     removed: state_values[index] & 2 != 0,
                     locked: state_values[index] & 4 != 0,
-                    resizable: state_values[index] & 8 != 0,
                 }
             })
             .collect();
@@ -3605,6 +3814,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 width as f32,
                 height as f32,
                 scale,
+                theme,
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 items,
                 (selected >= 0).then_some(selected as usize),
@@ -4141,6 +4351,7 @@ mod tests {
             640.0,
             360.0,
             2.0,
+            Theme::maple_graphite(),
             None,
             vec![HudEditorItem {
                 id: "fps".into(),
@@ -4149,10 +4360,71 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
-                resizable: false,
             }],
             Some(0),
         )
+    }
+
+    #[test]
+    fn production_hud_toolbar_prefers_bottom_when_edges_are_equally_clear() {
+        let session = hud_session();
+        let editor = session.hud_editor.as_ref().unwrap();
+        let toolbar = editor
+            .tree
+            .component::<Panel>(HUD_TOOLBAR_PANEL)
+            .unwrap()
+            .bounds();
+        assert_eq!(toolbar, Rect::new(174.0, 320.0, 292.0, 32.0));
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_SETTINGS)
+                .unwrap()
+                .bounds(),
+            Rect::new(201.0, 325.0, 80.0, 22.0)
+        );
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_DONE)
+                .unwrap()
+                .bounds(),
+            Rect::new(403.0, 325.0, 42.0, 22.0)
+        );
+    }
+
+    #[test]
+    fn compact_hud_dock_uses_minecraft_dimensions_at_small_gui_sizes() {
+        let mut session = hud_session();
+        let editor = session.hud_editor.as_mut().unwrap();
+        editor.layout(284.0, 160.0);
+        let dock = editor
+            .tree
+            .component::<Panel>(HUD_TOOLBAR_PANEL)
+            .unwrap()
+            .bounds();
+        assert_eq!(dock, Rect::new(21.0, 120.0, 242.0, 32.0));
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_SETTINGS)
+                .unwrap()
+                .bounds(),
+            Rect::new(48.0, 125.0, 66.0, 22.0)
+        );
+    }
+
+    #[test]
+    fn hud_selection_toolbar_matches_fallback_placement_and_avoids_neighbor_widgets() {
+        let toolbar = hud_toolbar_bounds(
+            Rect::new(8.0, 8.0, 56.0, 16.0),
+            69.0,
+            19.0,
+            480.0,
+            270.0,
+            &[Rect::new(8.0, 28.0, 110.0, 16.0)],
+        );
+        assert_eq!(toolbar, Rect::new(70.0, 6.5, 69.0, 19.0));
     }
 
     fn click(session: &mut Session, bounds: Rect) {
@@ -4600,6 +4872,7 @@ mod tests {
             640.0,
             360.0,
             2.0,
+            Theme::maple_graphite(),
             None,
             vec![HudEditorItem {
                 id: "fps".into(),
@@ -4608,7 +4881,6 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
-                resizable: false,
             }],
             None,
         );
@@ -4629,6 +4901,40 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(list.width > 100.0 && list.height > 36.0, "{list:?}");
+    }
+
+    #[test]
+    fn production_hud_editor_keeps_the_host_theme_through_layout_and_render() {
+        let theme = Theme::forest();
+        let mut session = Session::hud_editor(
+            640.0,
+            360.0,
+            2.0,
+            theme,
+            None,
+            vec![HudEditorItem {
+                id: "fps".into(),
+                label: "FPS".into(),
+                bounds: Rect::new(80.0, 90.0, 54.0, 18.0),
+                enabled: true,
+                removed: false,
+                locked: false,
+            }],
+            Some(0),
+        );
+
+        let _ = session.render(8.0, 8.0);
+        let colors = session
+            .hud_editor
+            .as_ref()
+            .unwrap()
+            .tree
+            .context()
+            .theme()
+            .colors;
+        assert_eq!(colors.primary, theme.colors.primary);
+        assert_eq!(colors.surface, theme.colors.surface);
+        assert_eq!(colors.text, theme.colors.text);
     }
     #[test]
     fn showcase_contains_reusable_controls_and_resizes() {
