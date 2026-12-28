@@ -259,6 +259,8 @@ const HUD_LIST: ComponentId = ComponentId(331);
 const HUD_RESTORE: ComponentId = ComponentId(332);
 const HUD_RESET_POSITION: ComponentId = ComponentId(333);
 const HUD_RESET_OPTIONS: ComponentId = ComponentId(334);
+const HUD_LAYOUTS: ComponentId = ComponentId(335);
+const HUD_LAYOUTS_BACK: ComponentId = ComponentId(336);
 const HUD_TOOLBAR_PANEL: ComponentId = ComponentId(340);
 const HUD_LIST_PANEL: ComponentId = ComponentId(341);
 const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
@@ -292,7 +294,19 @@ const HUD_FEATURE_COSMETICS: u32 = 4;
 #[cfg(test)]
 const HUD_FEATURES_ALL: u32 = HUD_FEATURE_SETTINGS | HUD_FEATURE_SOCIAL | HUD_FEATURE_COSMETICS;
 
+/// Ready-made HUD layouts, as shown and as named to the host, which decides what each contains.
+const HUD_LAYOUT_CHOICES: [(&str, &str); 4] = [
+    ("Default", "default"),
+    ("Minimal", "minimal"),
+    ("PvP", "pvp"),
+    ("Exploration", "exploration"),
+];
+
 struct HudEditorState {
+    /// The widget list shows ready-made layouts instead.
+    layouts_open: bool,
+    /// A layout was applied and the host can still restore the one before it.
+    layout_undo: bool,
     features: u32,
     tree: UiTree,
     commands: CommandBuffer,
@@ -304,6 +318,7 @@ struct HudEditorState {
     settings_left: bool,
     search: String,
     visible_items: Vec<usize>,
+    visible_layouts: Vec<(&'static str, &'static str)>,
     last_list_selection: Option<usize>,
     last_list_action: u32,
     activations: HashMap<ComponentId, u32>,
@@ -351,10 +366,13 @@ impl HudEditorState {
             items,
             selected,
             list_open: false,
+            layouts_open: false,
+            layout_undo: false,
             settings_open: false,
             settings_left: false,
             search: String::new(),
             visible_items: Vec::new(),
+            visible_layouts: Vec::new(),
             last_list_selection: None,
             last_list_action: 0,
             activations: HashMap::new(),
@@ -487,6 +505,8 @@ impl HudEditorState {
         self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
         self.add(Button::new(HUD_RESTORE, "Add / remove").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LAYOUTS, "Layouts").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LAYOUTS_BACK, "Back to widgets").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_RESET_POSITION, "Reset position").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_RESET_OPTIONS, "Reset options").with_style(ButtonStyle::Subtle));
         self.add(VirtualList::new(
@@ -652,17 +672,34 @@ impl HudEditorState {
                     (popup_h - 110.0).max(36.0),
                 ),
             );
-            self.tree.set_bounds(
-                HUD_RESTORE,
-                Rect::new(
-                    popup_x + 10.0,
-                    popup_y + popup_h - 34.0,
-                    popup_w - 20.0,
-                    26.0,
-                ),
+            let row = Rect::new(
+                popup_x + 10.0,
+                popup_y + popup_h - 34.0,
+                popup_w - 20.0,
+                26.0,
             );
+            let half = (row.width - 6.0) * 0.5;
+            let (restore, layouts, back) = if self.layouts_open {
+                (hidden, hidden, row)
+            } else {
+                (
+                    Rect::new(row.x, row.y, half, row.height),
+                    Rect::new(row.x + half + 6.0, row.y, half, row.height),
+                    hidden,
+                )
+            };
+            self.tree.set_bounds(HUD_RESTORE, restore);
+            self.tree.set_bounds(HUD_LAYOUTS, layouts);
+            self.tree.set_bounds(HUD_LAYOUTS_BACK, back);
         } else {
-            for id in [HUD_LIST_PANEL, HUD_SEARCH, HUD_LIST, HUD_RESTORE] {
+            for id in [
+                HUD_LIST_PANEL,
+                HUD_SEARCH,
+                HUD_LIST,
+                HUD_RESTORE,
+                HUD_LAYOUTS,
+                HUD_LAYOUTS_BACK,
+            ] {
                 self.tree.set_bounds(id, hidden);
             }
         }
@@ -689,12 +726,6 @@ impl HudEditorState {
                 self.tree.set_bounds(HUD_SETTINGS_PANEL, hidden);
                 self.tree.set_bounds(HUD_SETTINGS_LIST, hidden);
                 self.tree.set_bounds(HUD_SETTINGS_CONTROL, hidden);
-            }
-            if !self.list_open {
-                self.tree.set_bounds(HUD_LIST_PANEL, hidden);
-                self.tree.set_bounds(HUD_SEARCH, hidden);
-                self.tree.set_bounds(HUD_LIST, hidden);
-                self.tree.set_bounds(HUD_RESTORE, hidden);
             }
             self.resize_dialog
                 .set_bounds(Rect::new(0.0, 0.0, width, height));
@@ -872,6 +903,25 @@ impl HudEditorState {
 
     fn refresh_widget_list(&mut self) {
         let query = self.search.trim().to_lowercase();
+        if self.layouts_open {
+            self.visible_items.clear();
+            self.visible_layouts = HUD_LAYOUT_CHOICES
+                .into_iter()
+                .chain(self.layout_undo.then_some(("Previous layout", "undo")))
+                .filter(|(label, _)| label.to_lowercase().contains(&query))
+                .collect();
+            if let Some(list) = self.tree.component_mut::<VirtualList>(HUD_LIST) {
+                list.set_action_items(
+                    self.visible_layouts.iter().map(|(label, _)| *label),
+                    self.visible_layouts
+                        .iter()
+                        .map(|(_, key)| Some(if *key == "undo" { "Undo" } else { "Use" }.into())),
+                );
+                self.last_list_action = list.action_activations();
+                self.last_list_selection = list.selected_index();
+            }
+            return;
+        }
         self.visible_items = self
             .items
             .iter()
@@ -1401,6 +1451,7 @@ impl HudEditorState {
         let mapped = map_key(key);
         if pressed && (modifiers.control || modifiers.meta) && key == 70 {
             self.list_open = true;
+            self.layouts_open = false;
             self.settings_open = false;
             self.refresh_widget_list();
             self.layout(
@@ -1522,6 +1573,8 @@ impl HudEditorState {
             HUD_ACTION_LOCK,
             HUD_ACTION_REMOVE,
             HUD_RESTORE,
+            HUD_LAYOUTS,
+            HUD_LAYOUTS_BACK,
             HUD_RESET_POSITION,
             HUD_RESET_OPTIONS,
         ] {
@@ -1593,7 +1646,13 @@ impl HudEditorState {
                 });
             if action_count > self.last_list_action {
                 self.last_list_action = action_count;
-                if let Some(index) =
+                if self.layouts_open {
+                    if let Some((_, key)) =
+                        selected_index.and_then(|at| self.visible_layouts.get(at).copied())
+                    {
+                        self.use_layout(key);
+                    }
+                } else if let Some(index) =
                     selected_index.and_then(|at| self.visible_items.get(at).copied())
                 {
                     self.select_item(index);
@@ -1639,15 +1698,38 @@ impl HudEditorState {
         }
     }
 
+    /// Asks the host for a layout. It answers by synchronizing every widget.
+    fn use_layout(&mut self, key: &str) {
+        self.pending.push_back(format!("layout\t{key}"));
+        self.layout_undo = key != "undo";
+        self.selected = None;
+        self.sync_selection();
+        self.refresh_widget_list();
+        let viewport = self.tree.context().viewport();
+        self.layout(viewport.width, viewport.height);
+    }
+
     fn activate(&mut self, id: ComponentId) {
         match id {
             HUD_TOOLBAR_SETTINGS => self.pending.push_back("navigate\tsettings".into()),
             HUD_TOOLBAR_WIDGETS => {
                 self.list_open = !self.list_open;
+                self.layouts_open = false;
                 self.settings_open = false;
                 if self.list_open {
                     self.refresh_widget_list();
                 }
+                let viewport = self.tree.context().viewport();
+                self.layout(viewport.width, viewport.height);
+            }
+            HUD_LAYOUTS | HUD_LAYOUTS_BACK => {
+                self.layouts_open = id == HUD_LAYOUTS;
+                // A filter typed for one list would hide most of the other.
+                self.search.clear();
+                if let Some(search) = self.tree.component_mut::<SearchField>(HUD_SEARCH) {
+                    search.set_value("");
+                }
+                self.refresh_widget_list();
                 let viewport = self.tree.context().viewport();
                 self.layout(viewport.width, viewport.height);
             }
@@ -5796,6 +5878,40 @@ mod tests {
                 .bounds();
             assert_eq!(hud_rect_overlap(panel, widget), 0.0, "{x}");
         }
+    }
+
+    #[test]
+    fn hud_editor_offers_layouts_and_undo() {
+        let mut editor = editor_with_fps(Some(0));
+        editor.activate(HUD_TOOLBAR_WIDGETS);
+        editor.activate(HUD_LAYOUTS);
+        assert_eq!(editor.visible_layouts.len(), 4);
+        editor.pending.clear();
+        let list = editor
+            .tree
+            .component::<VirtualList>(HUD_LIST)
+            .unwrap()
+            .bounds();
+        let use_row = |editor: &mut HudEditorState, row: f32| {
+            let (x, y) = (list.x + list.width - 20.0, list.y + 24.0 * row + 12.0);
+            editor.mouse(x, y, 0, true);
+            editor.mouse(x, y, 0, false);
+        };
+        use_row(&mut editor, 2.0);
+        assert_eq!(
+            editor.pending.drain(..).collect::<Vec<_>>(),
+            ["layout\tpvp"]
+        );
+        assert_eq!(editor.selected, None);
+        assert_eq!(editor.visible_layouts.len(), 5);
+        use_row(&mut editor, 4.0);
+        assert_eq!(
+            editor.pending.drain(..).collect::<Vec<_>>(),
+            ["layout\tundo"]
+        );
+        assert_eq!(editor.visible_layouts.len(), 4);
+        editor.activate(HUD_LAYOUTS_BACK);
+        assert_eq!(editor.visible_items, [0]);
     }
 
     #[test]
