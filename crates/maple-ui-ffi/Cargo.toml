@@ -14,3 +14,8 @@ maple-ui-core.workspace = true
 maple-ui-render.workspace = true
 maple-ui-components.workspace = true
 jni.workspace = true
+
+# macOS copies pictures through its own command line, so that its library still links without Apple's frameworks.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

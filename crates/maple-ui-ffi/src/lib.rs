@@ -29,6 +29,7 @@ use maple_ui_core::{
 };
 use maple_ui_render::CommandBuffer;
 
+mod clipboard;
 mod mods_screen;
 use mods_screen::{opaque_hex, ModEntry, ModsScreen, MOD_NUMBERS, MOD_STRINGS};
 
@@ -3917,7 +3918,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    7
+    8
 }
 
 #[no_mangle]
@@ -4299,6 +4300,27 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
             }
         });
     }));
+}
+
+/// Puts a PNG file on the clipboard, for game versions whose Java has none for pictures. Takes a moment: call it away from the
+/// game's own thread. Returns what went wrong, or null.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCopyPicture(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    path: JString<'_>,
+) -> jstring {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let copied = catch_unwind(|| clipboard::copy_picture(path.as_ref()))
+        .unwrap_or_else(|_| Err("the picture could not be handed over".into()));
+    match copied {
+        Ok(()) => std::ptr::null_mut(),
+        Err(reason) => env
+            .new_string(reason)
+            .map_or(std::ptr::null_mut(), JString::into_raw),
+    }
 }
 
 /// Follows a theme that changes while the Mods screen is open.

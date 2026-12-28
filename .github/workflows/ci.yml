@@ -24,6 +24,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Copies a picture and pastes it again on the real clipboard of each system. On Linux that needs a screen.
+      - if: runner.os != 'Linux'
+        run: cargo test -p maple-ui-ffi --locked clipboard -- --ignored
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test -p maple-ui-ffi --locked clipboard -- --ignored
       - run: cargo build --workspace --release --locked
       - uses: actions/upload-artifact@v4
         with:
