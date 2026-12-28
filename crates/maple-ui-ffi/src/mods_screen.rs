@@ -1171,7 +1171,7 @@ impl ModsScreen {
     fn confirm(&mut self, title: &str, message: String, action: &str, event: String) {
         self.dialog.set_content(title, message);
         self.dialog.set_actions(action, "Cancel");
-        self.dialog.open_at(self.tree.context().time_seconds());
+        self.dialog.open(self.tree.context());
         self.confirmed = event;
     }
 
@@ -1956,5 +1956,29 @@ mod tests {
         assert!(events(&mut screen).is_empty(), "the host already knows");
         screen.set_mods(vec![entry("Other", "HUD")]);
         assert_eq!(screen.page, Page::Mods);
+    }
+
+    #[test]
+    fn a_switch_stands_still_with_animations_off() {
+        for animations in [true, false] {
+            let mut screen = screen();
+            open_first(&mut screen, Vec::new());
+            screen.set_theme(Theme {
+                animations,
+                ..Theme::default()
+            });
+            screen.frame(0.05);
+            let bounds = screen.bounds(ENABLED.0).unwrap();
+            let (x, y) = (bounds.x + 10.0, bounds.y + bounds.height * 0.5);
+            screen.render(x, y);
+            for _ in 0..2 {
+                screen.mouse(x, y, 0, true);
+                screen.mouse(x, y, 0, false);
+                let first = screen.render(x, y);
+                screen.frame(0.05);
+                assert_eq!(first != screen.render(x, y), animations);
+                screen.frame(0.4);
+            }
+        }
     }
 }

@@ -96,8 +96,8 @@ const DIVIDER: ComponentId = ComponentId(73);
 const GLYPH_ICON: ComponentId = ComponentId(74);
 const MAPLE_IMAGE: ComponentId = ComponentId(75);
 
-/// Number of colours in the host palette; both ends of the JNI contract check it.
-const PALETTE_LEN: usize = 23;
+/// 23 colours, then 1 or 0 for animations; both ends of the JNI contract check the length.
+const PALETTE_LEN: usize = 24;
 
 /// Maps the host's flat palette onto theme roles, so every native screen follows the player's chosen Maple theme.
 fn theme_from_palette(palette: &[i32]) -> Theme {
@@ -108,6 +108,7 @@ fn theme_from_palette(palette: &[i32]) -> Theme {
             maple_ui_core::website_tokens::MINECRAFT_RADIUS_CARD,
             maple_ui_core::website_tokens::MINECRAFT_RADIUS_PANEL,
         ],
+        animations: palette[23] != 0,
         ..Theme::default()
     };
     theme.colors.background = color(13);
@@ -1125,8 +1126,7 @@ impl HudEditorState {
         self.pending_confirm = Some((index, event));
         self.resize_dialog.set_content(title, question);
         self.resize_dialog.set_actions(action, "Cancel");
-        self.resize_dialog
-            .open_at(self.tree.context().time_seconds());
+        self.resize_dialog.open(self.tree.context());
     }
 
     fn answer_confirm(&mut self) {
@@ -3729,7 +3729,7 @@ impl Session {
         if activations > self.seen_dialog_activation {
             self.tree.push_focus_scope(ROOT);
             self.dialog_scope = true;
-            self.dialog.open_at(self.tree.context().time_seconds());
+            self.dialog.open(self.tree.context());
             self.seen_dialog_activation = activations;
         }
         self.commands.clear();
@@ -4102,7 +4102,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    8
+    9
 }
 
 #[no_mangle]
@@ -5861,9 +5861,7 @@ mod tests {
     fn dialog_scope_traps_and_restores_tree_focus_after_close() {
         let mut session = Session::new(640.0, 360.0, 2.0);
         assert!(session.tree.focus_component(SEARCH));
-        session
-            .dialog
-            .open_at(session.tree.context().time_seconds());
+        session.dialog.open(session.tree.context());
         assert!(session.tree.push_focus_scope(ROOT));
         session.dialog_scope = true;
         assert_ne!(session.tree.context().focused(), Some(SEARCH));
@@ -5966,6 +5964,7 @@ mod tests {
                     0xF5E25303u32 as i32,
                     0x38FFFFFFu32 as i32,
                     0xFFA5A09Bu32 as i32,
+                    1,
                 ],
             },
         );
@@ -6029,7 +6028,7 @@ mod tests {
                 quick_actions: dashboard_actions(),
                 featured: Vec::new(),
                 geometry: vec![0.0; 72],
-                palette: vec![0; 23],
+                palette: vec![0; PALETTE_LEN],
             },
         );
 
@@ -6053,6 +6052,11 @@ mod tests {
         let editor = session.hud_editor.as_ref().unwrap();
         assert_eq!(editor.tree.context().theme().colors.surface.0, 0x7F00_0001);
         assert_eq!(editor.tree.context().theme().colors.text.0, 0x7F00_0005);
+        assert!(editor.tree.context().theme().animations);
+
+        let mut still = palette;
+        still[PALETTE_LEN - 1] = 0;
+        assert!(!theme_from_palette(&still).animations);
     }
 
     #[test]

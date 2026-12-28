@@ -771,7 +771,7 @@ impl Toggle {
                     self.progress.set_target(
                         if self.checked { 1.0 } else { 0.0 },
                         context.time_seconds(),
-                        0.13,
+                        context.transition(0.13),
                         Easing::EaseOutCubic,
                     );
                 }
@@ -789,7 +789,7 @@ impl Toggle {
                 self.progress.set_target(
                     if self.checked { 1.0 } else { 0.0 },
                     context.time_seconds(),
-                    0.13,
+                    context.transition(0.13),
                     Easing::EaseOutCubic,
                 );
                 true
@@ -1315,7 +1315,7 @@ impl Dropdown {
             self.progress.set_target(
                 if open { 1.0 } else { 0.0 },
                 context.time_seconds(),
-                0.16,
+                context.transition(0.16),
                 Easing::EaseOutCubic,
             );
         }
@@ -1642,7 +1642,7 @@ impl SearchableDropdown {
             self.progress.set_target(
                 if open { 1.0 } else { 0.0 },
                 context.time_seconds(),
-                0.16,
+                context.transition(0.16),
                 Easing::EaseOutCubic,
             );
             if open {
@@ -2039,7 +2039,7 @@ impl HudWidgetRow {
         self.enabled_progress.set_target(
             if self.enabled { 1.0 } else { 0.0 },
             context.time_seconds(),
-            0.13,
+            context.transition(0.13),
             Easing::EaseOutCubic,
         );
     }
@@ -2427,7 +2427,7 @@ impl Tabs {
         self.indicator.set_target(
             self.selected as f32,
             context.time_seconds(),
-            0.15,
+            context.transition(0.15),
             Easing::EaseOutCubic,
         );
     }
@@ -2780,7 +2780,7 @@ impl ContextMenu {
             self.progress.set_target(
                 if open { 1.0 } else { 0.0 },
                 context.time_seconds(),
-                0.12,
+                context.transition(0.12),
                 Easing::EaseOutCubic,
             );
         }
@@ -3069,7 +3069,7 @@ impl Component for Tooltip {
                     self.progress.set_target(
                         0.0,
                         context.time_seconds(),
-                        0.1,
+                        context.transition(0.1),
                         Easing::EaseOutCubic,
                     );
                 }
@@ -3079,7 +3079,7 @@ impl Component for Tooltip {
                         self.progress.set_target(
                             1.0,
                             context.time_seconds(),
-                            0.12,
+                            context.transition(0.12),
                             Easing::EaseOutCubic,
                         );
                     }
@@ -3199,28 +3199,24 @@ impl Dialog {
         self.title = title.into();
         self.message = message.into();
     }
-    pub fn open(&mut self) {
-        self.open_at(0.0);
-    }
-    pub fn open_at(&mut self, now: f32) {
+    pub fn open(&mut self, context: &UiContext) {
+        let now = context.time_seconds();
         self.visible = true;
         self.open = true;
         self.focused = true;
         self.focused_action = DialogAction::Confirmed;
         self.action_focus = [Transition::new(0.0), Transition::new(0.0)];
-        self.action_focus[1].set_target(1.0, now, 0.12, Easing::EaseOutCubic);
+        self.action_focus[1].set_target(1.0, now, context.transition(0.12), Easing::EaseOutCubic);
         self.pressed_action = None;
         self.result = None;
         self.progress
-            .set_target(1.0, now, 0.18, Easing::EaseOutCubic);
+            .set_target(1.0, now, context.transition(0.18), Easing::EaseOutCubic);
     }
-    pub fn close(&mut self) {
-        self.close_at(0.0);
-    }
-    pub fn close_at(&mut self, now: f32) {
+    pub fn close(&mut self, context: &UiContext) {
+        let now = context.time_seconds();
         self.open = false;
         self.progress
-            .set_target(0.0, now, 0.14, Easing::EaseOutCubic);
+            .set_target(0.0, now, context.transition(0.14), Easing::EaseOutCubic);
     }
     pub fn is_open(&self) -> bool {
         self.visible
@@ -3234,7 +3230,7 @@ impl Dialog {
     pub fn confirm_bounds(&self, context: &UiContext) -> Rect {
         self.action_bounds(DialogAction::Confirmed, context)
     }
-    fn set_focused_action(&mut self, action: DialogAction, now: f32) {
+    fn set_focused_action(&mut self, action: DialogAction, context: &UiContext) {
         if self.focused_action == action {
             return;
         }
@@ -3244,8 +3240,9 @@ impl Dialog {
             0
         };
         let previous = 1 - next;
-        self.action_focus[previous].set_target(0.0, now, 0.12, Easing::EaseOutCubic);
-        self.action_focus[next].set_target(1.0, now, 0.12, Easing::EaseOutCubic);
+        let (now, duration) = (context.time_seconds(), context.transition(0.12));
+        self.action_focus[previous].set_target(0.0, now, duration, Easing::EaseOutCubic);
+        self.action_focus[next].set_target(1.0, now, duration, Easing::EaseOutCubic);
         self.focused_action = action;
     }
     fn panel_bounds(&self, context: &UiContext) -> Rect {
@@ -3291,7 +3288,7 @@ impl Dialog {
     }
     fn finish(&mut self, action: DialogAction, context: &UiContext) {
         self.result = Some(action);
-        self.close_at(context.time_seconds());
+        self.close(context);
     }
 }
 impl Component for Dialog {
@@ -3339,21 +3336,21 @@ impl Component for Dialog {
                     DialogAction::Cancelled => DialogAction::Confirmed,
                     DialogAction::Confirmed => DialogAction::Cancelled,
                 };
-                self.set_focused_action(next, context.time_seconds());
+                self.set_focused_action(next, context);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowLeft,
                 ..
             } if self.open => {
-                self.set_focused_action(DialogAction::Cancelled, context.time_seconds());
+                self.set_focused_action(DialogAction::Cancelled, context);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowRight,
                 ..
             } if self.open => {
-                self.set_focused_action(DialogAction::Confirmed, context.time_seconds());
+                self.set_focused_action(DialogAction::Confirmed, context);
                 true
             }
             UiEvent::KeyDown {
@@ -3370,13 +3367,13 @@ impl Component for Dialog {
                     .action_bounds(DialogAction::Confirmed, context)
                     .contains(position)
                 {
-                    self.set_focused_action(DialogAction::Confirmed, context.time_seconds());
+                    self.set_focused_action(DialogAction::Confirmed, context);
                     self.pressed_action = Some(DialogAction::Confirmed);
                 } else if self
                     .action_bounds(DialogAction::Cancelled, context)
                     .contains(position)
                 {
-                    self.set_focused_action(DialogAction::Cancelled, context.time_seconds());
+                    self.set_focused_action(DialogAction::Cancelled, context);
                     self.pressed_action = Some(DialogAction::Cancelled);
                 }
                 true
@@ -4048,7 +4045,7 @@ mod tests {
         let mut dialog = Dialog::new(ComponentId(34), "Remove", "Remove this HUD widget?")
             .with_actions("Remove", "Keep");
         dialog.set_bounds(Rect::new(0.0, 0.0, 400.0, 240.0));
-        dialog.open();
+        dialog.open(tree.context());
         tree.add(None, Box::new(dialog)).unwrap();
         tree.dispatch(UiEvent::PointerDown {
             position: Point::new(280.0, 148.0),
@@ -4065,6 +4062,41 @@ mod tests {
     }
 
     #[test]
+    fn without_animations_controls_change_at_once() {
+        for animations in [true, false] {
+            let mut context = UiContext::new(400.0, 240.0, 1.0);
+            context.set_theme(maple_ui_core::Theme {
+                animations,
+                ..maple_ui_core::Theme::default()
+            });
+            let mut dialog = Dialog::new(ComponentId(35), "Remove", "Remove this HUD widget?");
+            dialog.open(&context);
+            let mut switch = Switch::new(ComponentId(36), "Enabled");
+            switch.set_bounds(Rect::new(0.0, 0.0, 200.0, 20.0));
+            let position = Point::new(10.0, 10.0);
+            switch.handle_event(
+                UiEvent::PointerDown {
+                    position,
+                    button: 0,
+                },
+                &context,
+            );
+            switch.handle_event(
+                UiEvent::PointerUp {
+                    position,
+                    button: 0,
+                },
+                &context,
+            );
+            assert!(switch.checked());
+            let now = context.time_seconds();
+            let shown = if animations { 0.0 } else { 1.0 };
+            assert_eq!(dialog.progress.value(now), shown);
+            assert_eq!(switch.inner.progress.value(now), shown);
+        }
+    }
+
+    #[test]
     fn dialog_actions_can_be_updated_for_contextual_confirmations() {
         let mut dialog = Dialog::new(ComponentId(41), "Reset", "Reset settings?")
             .with_actions("Reset position", "Cancel");
@@ -4078,7 +4110,7 @@ mod tests {
         let context = UiContext::new(400.0, 240.0, 1.0);
         let mut dialog = Dialog::new(ComponentId(39), "Confirm", "Keep this change?");
         dialog.set_bounds(Rect::new(0.0, 0.0, 400.0, 240.0));
-        dialog.open_at(0.0);
+        dialog.open(&context);
         assert_eq!(dialog.focused_action(), DialogAction::Confirmed);
 
         assert!(dialog.handle_event(
@@ -4108,7 +4140,7 @@ mod tests {
             "This longer explanation wraps to several lines while keeping both actions visible.",
         );
         dialog.set_bounds(Rect::new(0.0, 0.0, 180.0, 160.0));
-        dialog.open_at(0.0);
+        dialog.open(&context);
         let panel = dialog.panel_bounds(&context);
         let cancel = dialog.action_bounds(DialogAction::Cancelled, &context);
         let confirm = dialog.action_bounds(DialogAction::Confirmed, &context);

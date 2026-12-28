@@ -11,3 +11,7 @@ node scripts/generate-design-tokens.mjs --ui-dir ../Maple-UI
 ```
 
 Minecraft and rendering APIs remain outside `maple-ui-core`; the generated module contains only data values. Minecraft integration supplies the host's logical GUI measurements while components use the Minecraft platform token preset.
+
+## Movement
+
+`Theme::animations` is on by default. Components take the length of every transition from `UiContext::transition(seconds)`, which is 0 while it is off, so a control is at its end at once. Tooltip delays and the blinking text cursor stay. A host passes the player's choice as the last value of its palette (API version 9).

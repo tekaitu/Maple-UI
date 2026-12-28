@@ -167,7 +167,7 @@ impl Button {
             transition.set_target(
                 if target { 1.0 } else { 0.0 },
                 context.time_seconds(),
-                0.14,
+                context.transition(0.14),
                 Easing::EaseOutCubic,
             );
         }

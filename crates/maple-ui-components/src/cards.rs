@@ -261,7 +261,7 @@ impl Component for CardGrid {
             }
             UiEvent::Frame { delta_seconds } => {
                 let left = self.scroll_target - self.scroll;
-                self.scroll = if left.abs() < 0.5 {
+                self.scroll = if left.abs() < 0.5 || !context.theme().animations {
                     self.scroll_target
                 } else {
                     self.scroll + left * (1.0 - (-delta_seconds * 20.0).exp())

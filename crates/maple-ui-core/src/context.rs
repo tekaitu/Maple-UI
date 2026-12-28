@@ -58,6 +58,14 @@ impl UiContext {
     pub fn time_seconds(&self) -> f32 {
         self.time_seconds
     }
+    /// How long a transition of `seconds` takes: no time at all when the theme has animations off.
+    pub fn transition(&self, seconds: f32) -> f32 {
+        if self.theme.animations {
+            seconds
+        } else {
+            0.0
+        }
+    }
     pub fn theme(&self) -> &Theme {
         &self.theme
     }
