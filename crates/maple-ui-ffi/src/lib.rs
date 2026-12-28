@@ -507,7 +507,10 @@ impl HudEditorState {
         self.add(
             Tooltip::new(HUD_ACTION_REMOVE_TOOLTIP, "Remove widget").for_focus(HUD_ACTION_REMOVE),
         );
-        self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
+        self.add(
+            SearchField::search(HUD_SEARCH, "Filter widgets")
+                .with_search_icon(mods_screen::ICON_SEARCH),
+        );
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
         self.add(Button::new(HUD_RESTORE, "Add / remove").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_LAYOUTS, "Layouts").with_style(ButtonStyle::Tonal));

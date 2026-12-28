@@ -41,6 +41,10 @@ const BACK: ComponentId = ComponentId(12);
 const CLOSE: ComponentId = ComponentId(13);
 const FAVORITE: ComponentId = ComponentId(14);
 const FILTERS: ComponentId = ComponentId(20);
+const TAB_WIDTH: f32 = 52.0;
+const MIN_TAB_WIDTH: f32 = 48.0;
+const MIN_SEARCH_WIDTH: f32 = 96.0;
+const HEADER_SEARCH_WIDTH: f32 = 150.0;
 const CATEGORIES: ComponentId = ComponentId(21);
 const SEARCH: ComponentId = ComponentId(22);
 const FAVORITES_ONLY: ComponentId = ComponentId(23);
@@ -68,7 +72,7 @@ const ICON_SETTINGS: u32 = 8;
 const ICON_LIST: u32 = 11;
 const ICON_BACK: u32 = 14;
 const ICON_STAR: u32 = 18;
-const ICON_SEARCH: u32 = 21;
+pub(crate) const ICON_SEARCH: u32 = 21;
 const ICON_CLOSE: u32 = 23;
 const ICON_HUD: u32 = 27;
 const ICON_APPEARANCE: u32 = 29;
@@ -145,6 +149,8 @@ pub(crate) struct ModsScreen {
     page: Page,
     category: String,
     favorites_only: bool,
+    /// Width shared by the category tabs and the search field; zero in a narrow window, which has no tabs.
+    filter_room: f32,
     query: String,
     grid_scroll: f32,
     /// The feature the keyboard is on, so returning from its options lands on the same card.
@@ -189,6 +195,7 @@ impl ModsScreen {
             page: Page::Mods,
             category: String::new(),
             favorites_only: false,
+            filter_room: 0.0,
             query: String::new(),
             grid_scroll: 0.0,
             grid_focus: 0,
@@ -324,6 +331,8 @@ impl ModsScreen {
         let width = (viewport.width - 16.0).clamp(0.0, 620.0);
         let height = (viewport.height - 16.0).clamp(0.0, 344.0);
         let compact = width < 440.0;
+        // The row of filters without the paddings, the sidebar and the favorites button.
+        self.filter_room = if compact { 0.0 } else { width - 182.0 };
         self.add(
             ROOT,
             Panel::new(WINDOW, "").with_shadow_spread(10.0),
@@ -347,7 +356,7 @@ impl ModsScreen {
             row_item(28.0),
         );
         match self.page {
-            Page::Mods => self.build_mods(compact),
+            Page::Mods => self.build_mods(),
             Page::Mod(index) => self.build_mod(index, width),
             Page::Appearance => self.build_appearance(),
             Page::Profiles => self.build_profiles(compact),
@@ -438,15 +447,43 @@ impl ModsScreen {
         if back {
             self.add_icon_button(HEADER, FAVORITE, "Favorite", ICON_STAR);
         }
+        if self.search_in_header() {
+            self.add_search(
+                HEADER,
+                LayoutItem {
+                    width: Dimension::Fixed(HEADER_SEARCH_WIDTH),
+                    height: Dimension::Fixed(24.0),
+                    align: None,
+                    ..LayoutItem::fill()
+                },
+            );
+        }
         self.add_icon_button(HEADER, CLOSE, "Close", ICON_CLOSE);
     }
 
-    fn build_mods(&mut self, compact: bool) {
+    /// With a single category there is nothing to choose, and tabs need room for their names.
+    fn shows_tabs(&self) -> bool {
+        let categories = self.categories().len();
+        categories > 1 && self.filter_room >= (categories + 1) as f32 * MIN_TAB_WIDTH
+    }
+
+    /// Whether the tabs leave too little room beside them for the search field.
+    fn search_in_header(&self) -> bool {
+        let tabs = (self.categories().len() + 1) as f32 * TAB_WIDTH;
+        self.page == Page::Mods && self.shows_tabs() && self.filter_room - tabs < MIN_SEARCH_WIDTH
+    }
+
+    fn add_search(&mut self, parent: ComponentId, item: LayoutItem) {
+        let mut search = SearchField::search(SEARCH, "Search mods").with_search_icon(ICON_SEARCH);
+        search.set_value(self.query.clone());
+        self.add(parent, search, item);
+    }
+
+    fn build_mods(&mut self) {
         self.build_header("Mods", false);
         self.add_container(CONTENT, FILTERS, ContainerLayout::row(6.0), row_item(24.0));
         let categories = self.categories();
-        // With a single category there is nothing to choose, and tabs need room for their names.
-        if categories.len() > 1 && !compact {
+        if self.shows_tabs() {
             let mut tabs = Tabs::new(
                 CATEGORIES,
                 std::iter::once("All".to_owned()).chain(categories.iter().cloned()),
@@ -456,15 +493,19 @@ impl ModsScreen {
             self.add(
                 FILTERS,
                 tabs,
-                LayoutItem {
-                    width: Dimension::Fixed((categories.len() + 1) as f32 * 52.0),
-                    ..LayoutItem::fill()
+                if self.search_in_header() {
+                    LayoutItem::fill()
+                } else {
+                    LayoutItem {
+                        width: Dimension::Fixed((categories.len() + 1) as f32 * TAB_WIDTH),
+                        ..LayoutItem::fill()
+                    }
                 },
             );
         }
-        let mut search = SearchField::search(SEARCH, "Search mods");
-        search.set_value(self.query.clone());
-        self.add(FILTERS, search, LayoutItem::fill());
+        if !self.search_in_header() {
+            self.add_search(FILTERS, LayoutItem::fill());
+        }
         self.add_icon_button(FILTERS, FAVORITES_ONLY, "Show favorites only", ICON_STAR);
         let mut grid = CardGrid::new(GRID);
         grid.set_scroll_offset(self.grid_scroll);
@@ -1428,6 +1469,48 @@ mod tests {
         assert_eq!(events(&mut screen), ["page\tmods"]);
         assert!(press(&mut screen, 256));
         assert_eq!(events(&mut screen), ["navigate\tdone"]);
+    }
+
+    #[test]
+    fn option_rows_leave_room_for_every_line_next_to_a_scrollbar() {
+        for width in 440..640 {
+            let mut screen = screen_of(width as f32, 200.0);
+            let mut rows: Vec<HudSetting> = (0..6)
+                .map(|index| setting(&format!("option{index}"), "TOGGLE", "true"))
+                .collect();
+            for row in &mut rows {
+                row.hint = "Maple's own font, or the Minecraft font, for menus and widgets.".into();
+            }
+            open_first(&mut screen, rows);
+            let row = screen
+                .tree
+                .component::<SettingRow>(option_ids(0).0)
+                .unwrap();
+            let bounds = row.bounds();
+            let needed = row.measure(
+                maple_ui_core::Size::new(bounds.width, 100.0),
+                screen.tree.context(),
+            );
+            assert_eq!(bounds.height, needed.height, "in a window {width} wide");
+        }
+    }
+
+    #[test]
+    fn search_keeps_its_room_next_to_many_categories() {
+        let names = ["HUD", "Movement", "Combat", "Render", "Player", "Utility"];
+        for (width, height) in [(640.0, 360.0), (456.0, 300.0), (320.0, 240.0)] {
+            let mut screen = screen_of(width, height);
+            screen.set_mods(names.iter().map(|name| entry(name, name)).collect());
+            let search = screen.bounds(SEARCH.0).unwrap();
+            assert!(search.width >= 96.0, "{width}: {search:?}");
+            if let Some(tabs) = screen.bounds(CATEGORIES.0) {
+                assert!(tabs.y >= search.y + search.height, "in rows of their own");
+                assert!(tabs.width / 7.0 >= 48.0, "{width}: {tabs:?}");
+            }
+            click_id(&mut screen, SEARCH);
+            assert!(screen.text("rend".to_owned()));
+            assert_eq!(screen.shown, [3]);
+        }
     }
 
     #[test]
