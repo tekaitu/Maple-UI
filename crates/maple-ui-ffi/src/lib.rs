@@ -300,6 +300,8 @@ struct HudEditorState {
     selected: Option<usize>,
     list_open: bool,
     settings_open: bool,
+    /// The options are on the left because the widget they belong to is on the right.
+    settings_left: bool,
     search: String,
     visible_items: Vec<usize>,
     last_list_selection: Option<usize>,
@@ -350,6 +352,7 @@ impl HudEditorState {
             selected,
             list_open: false,
             settings_open: false,
+            settings_left: false,
             search: String::new(),
             visible_items: Vec::new(),
             last_list_selection: None,
@@ -614,10 +617,19 @@ impl HudEditorState {
         }
         let hidden = Rect::new(-10000.0, -10000.0, 0.0, 0.0);
         let popup_w = 218.0_f32.min((width - 16.0).max(140.0));
-        let popup_x = (width - popup_w - 8.0).max(8.0);
+        let on_left = self.settings_open && self.settings_left;
+        let popup_x = if on_left {
+            8.0
+        } else {
+            (width - popup_w - 8.0).max(8.0)
+        };
         let mut popup_h = (height - 64.0).clamp(164.0, 284.0);
         let above_dock = bar_y - 8.0 - 54.0;
-        if bar_y == bottom_y && panel_x + panel_width > popup_x && above_dock >= 164.0 {
+        if bar_y == bottom_y
+            && panel_x + panel_width > popup_x
+            && popup_x + popup_w > panel_x
+            && above_dock >= 164.0
+        {
             // Otherwise the panel would cover the Done button.
             popup_h = popup_h.min(above_dock);
         }
@@ -846,6 +858,18 @@ impl HudEditorState {
         );
     }
 
+    /// While Alt is held, widgets follow the pointer exactly instead of snapping.
+    fn set_free_placement(&mut self, free: bool) {
+        for index in 0..self.items.len() {
+            if let Some(widget) = self
+                .tree
+                .component_mut::<HudWidget>(ComponentId(2000 + index as u64))
+            {
+                widget.set_free_placement(free);
+            }
+        }
+    }
+
     fn refresh_widget_list(&mut self) {
         let query = self.search.trim().to_lowercase();
         self.visible_items = self
@@ -909,9 +933,19 @@ impl HudEditorState {
         }
     }
 
+    /// Keeps the options off the widget they change. Decided when they open, so that dragging does not move the panel.
+    fn choose_settings_side(&mut self) {
+        let middle = self.tree.context().viewport().width * 0.5;
+        self.settings_left = self
+            .selected
+            .and_then(|index| self.items.get(index))
+            .is_some_and(|item| item.bounds.x + item.bounds.width * 0.5 > middle);
+    }
+
     fn open_settings(&mut self) {
         self.settings_open = true;
         self.list_open = false;
+        self.choose_settings_side();
         if let Some(index) = self.selected {
             self.pending.push_back(format!("select\t{index}"));
         }
@@ -1031,6 +1065,7 @@ impl HudEditorState {
                 let mut control =
                     Slider::new(HUD_SETTINGS_CONTROL, label, minimum, maximum, number)
                         .with_step(step)
+                        .with_unit(self.setting_units[i].clone())
                         .with_size(ComponentSize::Compact);
                 control.set_disabled(!self.setting_active[i]);
                 self.add(control);
@@ -1328,6 +1363,11 @@ impl HudEditorState {
     }
 
     fn key(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
+        // Also ends when another key shows Alt is up, because switching windows can swallow the release.
+        self.set_free_placement(match key {
+            KEY_LEFT_ALT | KEY_RIGHT_ALT => pressed,
+            _ => modifiers.alt,
+        });
         if self.resize_dialog.is_open() {
             self.resize_dialog.handle_event(
                 if pressed {
@@ -1777,6 +1817,9 @@ impl HudEditorState {
         self.pending.pop_front()
     }
 }
+
+const KEY_LEFT_ALT: u32 = 342;
+const KEY_RIGHT_ALT: u32 = 346;
 
 struct HudSetting {
     key: String,
@@ -5681,6 +5724,40 @@ mod tests {
                 .bounds();
             assert!(list.y + list.height <= control.y, "{selected}");
             assert!(control.y + control.height <= reset.y, "{selected}");
+        }
+    }
+
+    #[test]
+    fn holding_alt_places_a_widget_without_snapping() {
+        let dragged = |alt: bool| {
+            let mut editor = editor_with_fps(Some(0));
+            if alt {
+                editor.key(KEY_LEFT_ALT, true, Modifiers::default());
+            }
+            editor.mouse(90.0, 95.0, 0, true);
+            editor.pointer_move(101.0, 108.0);
+            editor.mouse(101.0, 108.0, 0, false);
+            editor.items[0].bounds
+        };
+        let free = dragged(true);
+        assert_eq!((free.x, free.y), (91.0, 103.0));
+        let snapped = dragged(false);
+        assert_ne!((snapped.x, snapped.y), (91.0, 103.0));
+    }
+
+    #[test]
+    fn hud_editor_settings_open_beside_the_widget_they_change() {
+        for x in [20.0, 520.0] {
+            let mut editor = editor_with_fps(Some(0));
+            let widget = Rect::new(x, 200.0, 54.0, 18.0);
+            editor.items[0].bounds = widget;
+            editor.activate(HUD_ACTION_CUSTOMIZE);
+            let panel = editor
+                .tree
+                .component::<Panel>(HUD_SETTINGS_PANEL)
+                .unwrap()
+                .bounds();
+            assert_eq!(hud_rect_overlap(panel, widget), 0.0, "{x}");
         }
     }
 

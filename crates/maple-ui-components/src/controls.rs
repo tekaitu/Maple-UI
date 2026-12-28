@@ -944,6 +944,7 @@ pub struct Slider {
     disabled: bool,
     size: ComponentSize,
     step: Option<f32>,
+    unit: Option<String>,
 }
 impl Slider {
     pub fn new(id: ComponentId, label: impl Into<String>, min: f32, max: f32, value: f32) -> Self {
@@ -966,6 +967,7 @@ impl Slider {
             disabled: false,
             size: ComponentSize::Standard,
             step: None,
+            unit: None,
         }
     }
     pub fn value(&self) -> f32 {
@@ -993,6 +995,11 @@ impl Slider {
     pub fn with_step(mut self, step: f32) -> Self {
         self.step = (step.is_finite() && step > 0.0).then_some(step);
         self.set_value(self.value);
+        self
+    }
+    /// Shows the value itself followed by this unit, instead of how far along the track it is.
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
         self
     }
     pub fn step(&self) -> Option<f32> {
@@ -1090,7 +1097,13 @@ impl Component for Slider {
             (self.value - self.min) / (self.max - self.min)
         };
         let mut percent_buffer = [0; 3];
-        let percent = percent_text(fraction, &mut percent_buffer);
+        let number;
+        let shown = if let Some(unit) = &self.unit {
+            number = format!("{}{unit}", (self.value * 100.0).round() / 100.0);
+            &number
+        } else {
+            percent_text(fraction, &mut percent_buffer)
+        };
         painter.push_clip(Rect::new(
             self.bounds.x,
             self.bounds.y,
@@ -1108,7 +1121,7 @@ impl Component for Slider {
             }),
         );
         painter.styled_text(
-            percent,
+            shown,
             self.bounds.x + self.bounds.width,
             self.bounds.y,
             TextStyle::body()
