@@ -19,8 +19,8 @@ use maple_ui_components::{
     HudWidgetRow, Icon, IconButton, Image, InfoRow, KeyChord, KeybindCapture, LoadingIndicator,
     NavigationItem, NavigationList, Panel, ProgressBar, RadioGroup, RowContent, RowValue,
     ScrollList, SearchField, SearchableDropdown, SearchableMultiSelect, SectionHeader,
-    SegmentedControl, SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField, ToastCenter,
-    ToastTone, Tooltip, VirtualList,
+    SegmentedControl, SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField, ThemePreview,
+    ToastCenter, ToastTone, Tooltip, VirtualList,
 };
 use maple_ui_core::{
     website_tokens, Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension,
@@ -2152,6 +2152,26 @@ impl HudSetting {
                     max: range(1, 100) as f32,
                     step: range(2, 1).max(1) as f32,
                 }
+            })
+            .collect()
+    }
+
+    /// The pictures of a "THEME" option. The host sends background, surface, text and accent of each choice, as 32 hexadecimal
+    /// digits, where other options have their unit.
+    fn themes(&self) -> Vec<ThemePreview> {
+        let color = |colors: &str, at: usize| {
+            let digits = colors.get(at * 8..at * 8 + 8).unwrap_or("");
+            maple_ui_core::Color(0xFF00_0000 | u32::from_str_radix(digits, 16).unwrap_or(0))
+        };
+        self.choices
+            .iter()
+            .zip(self.unit.split('\u{1f}').chain(std::iter::repeat("")))
+            .map(|(name, colors)| ThemePreview {
+                name: name.clone(),
+                background: color(colors, 0),
+                surface: color(colors, 1),
+                text: color(colors, 2),
+                accent: color(colors, 3),
             })
             .collect()
     }
