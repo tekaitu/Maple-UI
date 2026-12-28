@@ -13,7 +13,7 @@ use std::{
 use maple_ui_components::{
     Button, ButtonStyle, CardAction, CardGrid, ColorPicker, ColorSwatch, Container, Dialog,
     DialogAction, Dropdown, EmptyState, GridCard, HostPreview, NavigationItem, NavigationList,
-    Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs, TextField,
+    Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs, TextField, ThemeGallery,
 };
 use maple_ui_core::{
     Align, Color, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, Justify, Key,
@@ -681,6 +681,12 @@ impl ModsScreen {
             "TEXT" => (150.0, 22.0),
             _ => (112.0, 22.0),
         };
+        if setting.kind == "THEME" {
+            let mut gallery = ThemeGallery::new(control, label, setting.themes());
+            gallery.select(&value);
+            self.add(OPTIONS, gallery, LayoutItem::default());
+            return;
+        }
         let component: Box<dyn Component> = match setting.kind.as_str() {
             "TOGGLE" => {
                 let mut switch = Switch::new(control, label).with_hidden_label();
@@ -905,6 +911,10 @@ impl ModsScreen {
                     dropdown.set_selected(at.unwrap_or(0));
                 }
                 dropdown.set_disabled(!active);
+            } else if let Some(gallery) = self.tree.component_mut::<ThemeGallery>(control) {
+                gallery.set_themes(setting.themes());
+                gallery.select(&value);
+                gallery.set_disabled(!active);
             } else if let Some(field) = self.tree.component_mut::<TextField>(control) {
                 if differs {
                     field.set_value(value);
@@ -946,6 +956,11 @@ impl ModsScreen {
                 self.tree.component::<ColorPicker>(PICKER)?.color(),
             )),
             "COLOR" => None,
+            "THEME" => self
+                .tree
+                .component::<ThemeGallery>(control)?
+                .selected()
+                .map(str::to_owned),
             "TEXT" => Some(
                 self.tree
                     .component::<TextField>(control)?
@@ -1688,6 +1703,42 @@ mod tests {
         screen.frame(0.05);
         assert!(!screen.stale);
         assert_eq!(screen.tree.context().focused(), Some(control));
+    }
+
+    #[test]
+    fn a_theme_is_picked_from_its_picture() {
+        let mut screen = screen();
+        let mut theme = setting("theme", "THEME", "Dark");
+        theme.choices = vec!["Dark".into(), "Light".into()];
+        theme.unit =
+            "FF101010FF202020FFFFFFFFFFE25303\u{1f}FFFFFFFFFFEEEEEEFF000000FFE25303".into();
+        screen.open(Page::Appearance);
+        screen.set_settings(vec![theme.clone(), setting("accent", "COLOR", "#E25303")]);
+        events(&mut screen);
+        assert_eq!(theme.themes()[1].text, maple_ui_core::Color(0xFF000000));
+        let gallery = |screen: &ModsScreen| {
+            let id = option_ids(0).1;
+            let gallery = screen.tree.component::<ThemeGallery>(id).unwrap();
+            (
+                gallery.selected().unwrap().to_owned(),
+                gallery.theme_bounds(1),
+            )
+        };
+        let (selected, light) = gallery(&screen);
+        assert_eq!(selected, "Dark");
+        click(&mut screen, light);
+        assert_eq!(events(&mut screen), ["setting\ttheme\tLight"]);
+        // The host answers with another palette, which must not lose the choice.
+        screen.set_theme(Theme::maple_light());
+        screen.frame(0.05);
+        assert_eq!(gallery(&screen).0, "Light");
+        // Another accent color only changes the pictures.
+        theme.value = "Light".into();
+        theme.unit = theme.unit.replace("FFE25303", "FF00FF00");
+        screen.set_settings(vec![theme, setting("accent", "COLOR", "#00FF00")]);
+        assert!(!screen.stale);
+        assert_eq!(gallery(&screen).0, "Light");
+        assert!(events(&mut screen).is_empty());
     }
 
     #[test]

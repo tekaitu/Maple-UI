@@ -51,6 +51,42 @@ pub(crate) fn draw_label(
     );
 }
 
+const ICON_CHECK: u32 = 20;
+const ICON_CHEVRON_DOWN: u32 = 104;
+const ICON_CHEVRON_UP: u32 = 105;
+
+/// The arrow at the right end of a field that opens a list. An icon, because fonts draw such characters in very different sizes.
+pub(crate) fn draw_list_arrow(painter: &mut dyn Painter, field: Rect, open: bool, color: Color) {
+    painter.icon(
+        if open {
+            ICON_CHEVRON_UP
+        } else {
+            ICON_CHEVRON_DOWN
+        },
+        Rect::new(
+            field.x + field.width - 17.0,
+            field.y + (field.height - 10.0) / 2.0,
+            10.0,
+            10.0,
+        ),
+        color,
+    );
+}
+
+/// The mark of something chosen, `extent` wide around `center`.
+pub(crate) fn draw_check(painter: &mut dyn Painter, center: Point, extent: f32, color: Color) {
+    painter.icon(
+        ICON_CHECK,
+        Rect::new(
+            center.x - extent / 2.0,
+            center.y - extent / 2.0,
+            extent,
+            extent,
+        ),
+        color,
+    );
+}
+
 pub(crate) fn mix_color(a: Color, b: Color, amount: f32) -> Color {
     let amount = amount.clamp(0.0, 1.0);
     let mut result = 0u32;
@@ -822,14 +858,8 @@ impl Toggle {
                     border,
                 );
                 if self.checked {
-                    draw_label(
-                        painter,
-                        "✓",
-                        box_rect.x + 8.0,
-                        box_rect.y + 2.0,
-                        Color(0xFFFFFFFF),
-                        TextAlign::Center,
-                    );
+                    let center = Point::new(box_rect.x + 8.0, box_rect.y + 8.0);
+                    draw_check(painter, center, 12.0, Color(0xFFFFFFFF));
                 }
                 draw_label(
                     painter,
@@ -1473,14 +1503,7 @@ impl Component for Dropdown {
             theme.colors.text,
             TextAlign::Left,
         );
-        draw_label(
-            painter,
-            if self.open { "▴" } else { "▾" },
-            self.bounds.x + self.bounds.width - 12.0,
-            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
-            theme.colors.muted,
-            TextAlign::Center,
-        );
+        draw_list_arrow(painter, self.bounds, self.open, theme.colors.muted);
     }
     fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
         let progress = self.progress.value(context.time_seconds());
@@ -1861,14 +1884,7 @@ impl Component for SearchableDropdown {
             },
             TextAlign::Left,
         );
-        draw_label(
-            painter,
-            if self.open { "▴" } else { "▾" },
-            self.bounds.x + self.bounds.width - 12.0,
-            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
-            theme.colors.muted,
-            TextAlign::Center,
-        );
+        draw_list_arrow(painter, self.bounds, self.open, theme.colors.muted);
     }
     fn paint_overlay(&self, painter: &mut dyn Painter, context: &UiContext) {
         let progress = self.progress.value(context.time_seconds()).clamp(0.0, 1.0);
@@ -2531,14 +2547,11 @@ impl Component for SelectionRow {
             TextAlign::Left,
         );
         if self.selected {
-            draw_label(
-                painter,
-                "✓",
+            let center = Point::new(
                 self.bounds.x + self.bounds.width - 10.0,
-                self.bounds.y + (self.bounds.height - 11.0) / 2.0,
-                theme.colors.primary,
-                TextAlign::Center,
+                self.bounds.y + self.bounds.height / 2.0,
             );
+            draw_check(painter, center, 10.0, theme.colors.primary);
         }
     }
     fn as_any(&self) -> &dyn Any {

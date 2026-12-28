@@ -8,6 +8,7 @@ mod controls;
 mod hud_widget;
 mod info_row;
 mod panel;
+mod theme_gallery;
 
 pub use action_card::ActionCard;
 pub use advanced::{
@@ -26,3 +27,4 @@ pub use controls::{
 pub use hud_widget::HudWidget;
 pub use info_row::InfoRow;
 pub use panel::Panel;
+pub use theme_gallery::{ThemeGallery, ThemePreview};

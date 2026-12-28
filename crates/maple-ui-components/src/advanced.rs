@@ -9,7 +9,9 @@ use maple_ui_core::{
 };
 
 use crate::cards::wrap_lines;
-use crate::controls::{draw_label, draw_surface, fade_color, mix_color, place_popup};
+use crate::controls::{
+    draw_check, draw_label, draw_list_arrow, draw_surface, fade_color, mix_color, place_popup,
+};
 
 fn text(painter: &mut dyn Painter, value: &str, x: f32, y: f32, color: Color, size: f32) {
     let mut style = TextStyle::body()
@@ -1234,14 +1236,7 @@ impl Component for SearchableMultiSelect {
             t.colors.text,
             TextAlign::Left,
         );
-        draw_label(
-            p,
-            if self.open { "▴" } else { "▾" },
-            self.bounds.x + self.bounds.width - 12.0,
-            self.bounds.y + (self.bounds.height - 11.0) / 2.0,
-            t.colors.muted,
-            TextAlign::Center,
-        )
+        draw_list_arrow(p, self.bounds, self.open, t.colors.muted);
     }
     fn paint_overlay(&self, p: &mut dyn Painter, c: &UiContext) {
         if !self.open {
@@ -1285,18 +1280,14 @@ impl Component for SearchableMultiSelect {
             if self.option_at(self.active) == Some(index) {
                 p.rounded_rect(r, 3.0, t.colors.selected, Color::TRANSPARENT)
             }
-            draw_label(
-                p,
-                if self.selected.contains(&index) {
-                    "✓"
-                } else {
-                    ""
-                },
-                r.x + 8.0,
-                r.y + 5.0,
-                t.colors.primary,
-                TextAlign::Left,
-            );
+            if self.selected.contains(&index) {
+                draw_check(
+                    p,
+                    Point::new(r.x + 12.0, r.y + 11.0),
+                    10.0,
+                    t.colors.primary,
+                );
+            }
             draw_label(
                 p,
                 &self.options[index],
