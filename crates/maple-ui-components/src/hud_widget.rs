@@ -313,6 +313,8 @@ impl Component for HudWidget {
             }
             UiEvent::PointerUp { button: 0, .. } if self.gesture != EditGesture::None => {
                 self.gesture = EditGesture::None;
+                self.guide_x = None;
+                self.guide_y = None;
                 true
             }
             UiEvent::PointerCancelled { button: 0 } if self.gesture != EditGesture::None => {
@@ -366,14 +368,18 @@ impl Component for HudWidget {
         if self.selected {
             let handle = self.handle_bounds();
             painter.rounded_rect(handle, 2.0, accent, context.theme().colors.text);
-            painter.styled_text(
-                &self.label,
-                self.bounds.x,
-                self.bounds.y - 14.0,
-                TextStyle::small()
-                    .with_color(context.theme().colors.text)
-                    .with_align(TextAlign::Left),
-            );
+            // At the top edge the name would be cut in half, and the toolbar needs the other sides.
+            let label_y = self.bounds.y - 14.0;
+            if label_y >= 0.0 {
+                painter.styled_text(
+                    &self.label,
+                    self.bounds.x,
+                    label_y,
+                    TextStyle::small()
+                        .with_color(context.theme().colors.text)
+                        .with_align(TextAlign::Left),
+                );
+            }
         }
         if let Some(x) = self.guide_x {
             painter.rounded_rect(

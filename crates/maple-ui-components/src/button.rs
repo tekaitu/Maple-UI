@@ -39,7 +39,6 @@ pub struct Button {
     primary_fill_color: Option<Color>,
     primary_text_color: Option<Color>,
     primary_border_color: Option<Color>,
-    status: String,
     disabled: bool,
     pressed: bool,
     hovered: bool,
@@ -69,7 +68,6 @@ impl Button {
             primary_fill_color: None,
             primary_text_color: None,
             primary_border_color: None,
-            status: String::new(),
             disabled: false,
             pressed: false,
             hovered: false,
@@ -179,11 +177,6 @@ impl Button {
             return;
         }
         self.activations = self.activations.saturating_add(1);
-        self.status = format!(
-            "Activated {} time{}",
-            self.activations,
-            if self.activations == 1 { "" } else { "s" }
-        );
     }
 }
 
@@ -420,16 +413,6 @@ impl Component for Button {
             );
         }
         painter.pop_clip();
-        if !self.status.is_empty() {
-            painter.styled_text(
-                &self.status,
-                self.bounds.x + self.bounds.width / 2.0,
-                self.bounds.y + self.bounds.height + 4.0,
-                TextStyle::small()
-                    .with_color(colors.muted)
-                    .with_align(TextAlign::Center),
-            );
-        }
     }
     fn as_any(&self) -> &dyn Any {
         self
