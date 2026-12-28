@@ -29,6 +29,9 @@ use maple_ui_core::{
 };
 use maple_ui_render::CommandBuffer;
 
+mod mods_screen;
+use mods_screen::{opaque_hex, ModEntry, ModsScreen, MOD_NUMBERS, MOD_STRINGS};
+
 const ROOT: ComponentId = ComponentId(1);
 const BUTTON: ComponentId = ComponentId(3);
 const ICON: ComponentId = ComponentId(4);
@@ -119,6 +122,7 @@ fn theme_from_palette(palette: &[i32]) -> Theme {
     theme.colors.selected = color(10);
     theme.colors.danger = color(11);
     theme.colors.disabled = color(0);
+    theme.colors.on_primary = color(14);
     theme
 }
 
@@ -213,6 +217,7 @@ struct Session {
     dialog_scope: bool,
     toasts: ToastCenter,
     hud_editor: Option<HudEditorState>,
+    mods: Option<ModsScreen>,
     dashboard_theme: Option<Theme>,
 }
 
@@ -1153,21 +1158,12 @@ impl HudEditorState {
                 .map(|control| {
                     let (min, max, step) = self.setting_ranges[self.selected_setting];
                     let value = control.value();
-                    let quantized = if step > 0.0 {
-                        min + ((value - min) / step).round() * step
-                    } else {
-                        value
-                    };
-                    if max - min <= 10000.0 {
-                        quantized.round().to_string()
-                    } else {
-                        quantized.to_string()
-                    }
+                    quantize(value, min, max, step)
                 }),
             "COLOR" => self
                 .tree
                 .component::<ColorPicker>(HUD_SETTINGS_CONTROL)
-                .map(ColorPicker::hex_value),
+                .map(|control| opaque_hex(control.color())),
             _ => None,
         }
     }
@@ -1864,6 +1860,9 @@ impl HudEditorState {
                 step: self.setting_ranges[i].2,
                 active: self.setting_active[i],
                 unit: self.setting_units[i].clone(),
+                // The editor does not show these.
+                hint: String::new(),
+                group: String::new(),
             })
             .collect()
     }
@@ -1903,9 +1902,29 @@ impl HudEditorState {
 const KEY_LEFT_ALT: u32 = 342;
 const KEY_RIGHT_ALT: u32 = 346;
 
+/// A slider value in the host's whole steps.
+fn quantize(value: f32, min: f32, max: f32, step: f32) -> String {
+    let quantized = if step > 0.0 {
+        min + ((value - min) / step).round() * step
+    } else {
+        value
+    };
+    if max - min <= 10000.0 {
+        quantized.round().to_string()
+    } else {
+        quantized.to_string()
+    }
+}
+
+/// Strings per option in the host's flat arrays.
+const SETTING_STRINGS: usize = 12;
+
+#[derive(Clone)]
 struct HudSetting {
     key: String,
     label: String,
+    hint: String,
+    group: String,
     kind: String,
     value: String,
     default: String,
@@ -1918,6 +1937,37 @@ struct HudSetting {
 }
 
 impl HudSetting {
+    fn parse(strings: &[String], ranges: &[i32]) -> Vec<Self> {
+        strings
+            .chunks_exact(SETTING_STRINGS)
+            .enumerate()
+            .map(|(index, fields)| {
+                let range = |at: usize, missing: i32| {
+                    ranges.get(index * 3 + at).copied().unwrap_or(missing)
+                };
+                Self {
+                    key: fields[0].clone(),
+                    label: fields[1].clone(),
+                    kind: fields[2].clone(),
+                    value: fields[3].clone(),
+                    default: fields[4].clone(),
+                    hint: fields[5].clone(),
+                    unit: fields[6].clone(),
+                    choices: fields[9]
+                        .split('\u{1f}')
+                        .filter(|choice| !choice.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                    active: fields[10] == "true",
+                    group: fields[11].clone(),
+                    min: range(0, 0) as f32,
+                    max: range(1, 100) as f32,
+                    step: range(2, 1).max(1) as f32,
+                }
+            })
+            .collect()
+    }
+
     fn row_value(&self) -> RowValue {
         let content = match self.kind.as_str() {
             "TOGGLE" if self.value.eq_ignore_ascii_case("true") => RowContent::Text("On".into()),
@@ -2825,6 +2875,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: None,
         }
     }
@@ -2868,6 +2919,30 @@ impl Session {
                 features,
                 text_measurer,
             )),
+            mods: None,
+            dashboard_theme: None,
+        }
+    }
+
+    fn mods(
+        width: f32,
+        height: f32,
+        scale: f32,
+        theme: Theme,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
+        Self {
+            tree: UiTree::new(width, height, scale),
+            commands: CommandBuffer::new(),
+            dialog: Dialog::new(ComponentId(199), "Maple", ""),
+            seen_dialog_activation: 0,
+            actions: Vec::new(),
+            seen_actions: HashMap::new(),
+            pending_actions: VecDeque::new(),
+            dialog_scope: false,
+            toasts: ToastCenter::new(ComponentId(90)),
+            hud_editor: None,
+            mods: Some(ModsScreen::new(width, height, scale, theme, text_measurer)),
             dashboard_theme: None,
         }
     }
@@ -3078,6 +3153,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: Some(theme),
         }
     }
@@ -3377,6 +3453,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: None,
         }
     }
@@ -3399,6 +3476,10 @@ impl Session {
     }
 
     fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        if let Some(mods) = &mut self.mods {
+            mods.resize(width, height, scale);
+            return;
+        }
         if let Some(editor) = &mut self.hud_editor {
             editor.resize(width, height, scale);
             return;
@@ -3413,6 +3494,10 @@ impl Session {
             .set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
     }
     fn frame(&mut self, delta_seconds: f32) {
+        if let Some(mods) = &mut self.mods {
+            mods.frame(delta_seconds);
+            return;
+        }
         if let Some(editor) = &mut self.hud_editor {
             editor.frame(delta_seconds);
             return;
@@ -3428,6 +3513,9 @@ impl Session {
         }
     }
     fn render(&mut self, mouse_x: f32, mouse_y: f32) -> Vec<u8> {
+        if let Some(mods) = &mut self.mods {
+            return mods.render(mouse_x, mouse_y);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.render(mouse_x, mouse_y);
         }
@@ -3466,6 +3554,9 @@ impl Session {
         self.commands.encode()
     }
     fn mouse(&mut self, x: f32, y: f32, button: u8, pressed: bool) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.mouse(x, y, button, pressed);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.mouse(x, y, button, pressed);
         }
@@ -3510,6 +3601,9 @@ impl Session {
         handled
     }
     fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.scroll(x, y, delta_x, delta_y);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.scroll(x, y, delta_x, delta_y);
         }
@@ -3530,6 +3624,9 @@ impl Session {
         )
     }
     fn key_with_modifiers(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.key(key, pressed, modifiers);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.key(key, pressed, modifiers);
         }
@@ -3584,6 +3681,9 @@ impl Session {
         handled
     }
     fn text(&mut self, text: String) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.text(text);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.text(text);
         }
@@ -3592,55 +3692,55 @@ impl Session {
         }
         self.tree.dispatch(UiEvent::TextInput { text })
     }
-    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor
-                .tree
-                .dispatch(UiEvent::CompositionUpdate { text, cursor });
+    /// The tree of the screen this session shows.
+    fn active_tree(&self) -> &UiTree {
+        if let Some(editor) = &self.hud_editor {
+            &editor.tree
+        } else if let Some(mods) = &self.mods {
+            mods.tree()
+        } else {
+            &self.tree
         }
-        self.tree
+    }
+    fn active_tree_mut(&mut self) -> &mut UiTree {
+        if let Some(editor) = &mut self.hud_editor {
+            &mut editor.tree
+        } else if let Some(mods) = &mut self.mods {
+            mods.tree_mut()
+        } else {
+            &mut self.tree
+        }
+    }
+    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
+        self.active_tree_mut()
             .dispatch(UiEvent::CompositionUpdate { text, cursor })
     }
     fn composition_commit(&mut self, text: String) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::CompositionCommit { text });
-        }
-        self.tree.dispatch(UiEvent::CompositionCommit { text })
+        self.active_tree_mut()
+            .dispatch(UiEvent::CompositionCommit { text })
     }
     fn composition_cancel(&mut self) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::CompositionCancel);
-        }
-        self.tree.dispatch(UiEvent::CompositionCancel)
+        self.active_tree_mut().dispatch(UiEvent::CompositionCancel)
     }
     fn focused(&self) -> bool {
-        if let Some(editor) = &self.hud_editor {
-            return editor.tree.context().focused().is_some();
+        if self.hud_editor.is_some() || self.mods.is_some() {
+            return self.active_tree().context().focused().is_some();
         }
         self.tree.context().focused() == Some(BUTTON)
     }
     fn selected_text(&self) -> Option<String> {
-        if let Some(editor) = &self.hud_editor {
-            return editor.tree.focused_selected_text();
-        }
-        self.tree.focused_selected_text()
+        self.active_tree().focused_selected_text()
     }
     fn cut_selection(&mut self) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::KeyDown {
-                key: Key::Cut,
-                shift: false,
-            });
-        }
-        self.tree.dispatch(UiEvent::KeyDown {
+        self.active_tree_mut().dispatch(UiEvent::KeyDown {
             key: Key::Cut,
             shift: false,
         })
     }
     fn narration(&self) -> String {
-        if let Some(editor) = &self.hud_editor {
-            return editor
-                .tree
+        if self.hud_editor.is_some() || self.mods.is_some() {
+            return self
+                .active_tree()
                 .focused_accessibility()
                 .map_or_else(String::new, |node| {
                     format!("{}. {}", node.label, node.value.unwrap_or_default())
@@ -3716,11 +3816,16 @@ impl Session {
     }
 
     fn poll_hud_event(&mut self) -> Option<String> {
+        if let Some(mods) = &mut self.mods {
+            return mods.poll();
+        }
         self.hud_editor.as_mut()?.poll()
     }
 
     fn component_bounds(&self, id: u64) -> Option<[f32; 4]> {
-        let bounds = if let Some(editor) = &self.hud_editor {
+        let bounds = if let Some(mods) = &self.mods {
+            mods.bounds(id)?
+        } else if let Some(editor) = &self.hud_editor {
             if id >= 2000 {
                 editor
                     .tree
@@ -3779,7 +3884,9 @@ impl Session {
     }
 
     fn pointer_move(&mut self, x: f32, y: f32) {
-        if let Some(editor) = &mut self.hud_editor {
+        if let Some(mods) = &mut self.mods {
+            mods.pointer_move(x, y);
+        } else if let Some(editor) = &mut self.hud_editor {
             editor.pointer_move(x, y);
         } else {
             self.tree.dispatch(UiEvent::PointerMoved {
@@ -3807,7 +3914,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    5
+    6
 }
 
 #[no_mangle]
@@ -4081,38 +4188,112 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     ranges: JIntArray<'_>,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let values = java_strings(&mut env, &rows);
-        let range_len = env.get_array_length(&ranges).unwrap_or(0).max(0) as usize;
-        let mut range_values = vec![0_i32; range_len];
-        let _ = env.get_int_array_region(&ranges, 0, &mut range_values);
-        let parsed = values
-            .chunks_exact(11)
-            .enumerate()
-            .map(|(index, fields)| {
-                let choices = fields[9]
-                    .split('\u{1f}')
-                    .filter(|choice| !choice.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                let at = index * 3;
-                HudSetting {
-                    key: fields[0].clone(),
-                    label: fields[1].clone(),
-                    kind: fields[2].clone(),
-                    value: fields[3].clone(),
-                    default: fields[4].clone(),
-                    choices,
-                    min: range_values.get(at).copied().unwrap_or(0) as f32,
-                    max: range_values.get(at + 1).copied().unwrap_or(100) as f32,
-                    step: range_values.get(at + 2).copied().unwrap_or(1).max(1) as f32,
-                    active: fields[10] == "true",
-                    unit: fields[6].clone(),
-                }
-            })
-            .collect::<Vec<_>>();
+        let parsed = HudSetting::parse(
+            &java_strings(&mut env, &rows),
+            &java_ints(&mut env, &ranges),
+        );
         let _ = with_session(id, |session| {
             if let Some(editor) = &mut session.hud_editor {
                 editor.set_settings(parsed);
+            } else if let Some(mods) = &mut session.mods {
+                mods.set_settings(parsed);
+            }
+        });
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreateModsScreen(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+    palette: JIntArray<'_>,
+    text_measurer: JObject<'_>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let vm = env.get_java_vm().ok()?;
+        let callback = env.new_global_ref(text_measurer).ok()?;
+        let palette = java_ints(&mut env, &palette);
+        if palette.len() != PALETTE_LEN {
+            return None;
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        sessions().lock().ok()?.insert(
+            id,
+            Session::mods(
+                width as f32,
+                height as f32,
+                scale,
+                theme_from_palette(&palette),
+                Some(Arc::new(JniTextMeasurer { vm, callback })),
+            ),
+        );
+        Some(id)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Describes every feature: five strings (id, name, description, category, note) and three numbers (icon, state, widget) each.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetMods(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    strings: JObjectArray<'_>,
+    numbers: JIntArray<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let strings = java_strings(&mut env, &strings);
+        let numbers = java_ints(&mut env, &numbers);
+        if strings.len() / MOD_STRINGS != numbers.len() / MOD_NUMBERS {
+            return;
+        }
+        let parsed = ModEntry::parse(&strings, &numbers);
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.set_mods(parsed);
+            }
+        });
+    }));
+}
+
+/// Returns to a page of the Mods screen: a feature's index, -1 for the list, -2 for the appearance options.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsOpen(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    page: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.open_page(page);
+            }
+        })
+    }));
+}
+
+/// Follows a theme that changes while the Mods screen is open.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetPalette(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    palette: JIntArray<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let palette = java_ints(&mut env, &palette);
+        if palette.len() != PALETTE_LEN {
+            return;
+        }
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.set_theme(theme_from_palette(&palette));
             }
         });
     }));
@@ -4159,6 +4340,15 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     id: jlong,
 ) -> jint {
     with_session(id, |session| session.hud_popup()).unwrap_or(0)
+}
+
+fn java_ints(env: &mut JNIEnv<'_>, values: &JIntArray<'_>) -> Vec<i32> {
+    let length = env.get_array_length(values).unwrap_or(0).max(0) as usize;
+    let mut out = vec![0_i32; length];
+    match env.get_int_array_region(values, 0, &mut out) {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
+    }
 }
 
 fn java_strings(env: &mut JNIEnv<'_>, values: &JObjectArray<'_>) -> Vec<String> {
@@ -4704,6 +4894,8 @@ mod tests {
         let mut session = hud_session();
         let editor = session.hud_editor.as_mut().unwrap();
         editor.set_settings(vec![HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: "format".into(),
             label: "Format".into(),
             kind: "CHOICE".into(),
@@ -5723,6 +5915,8 @@ mod tests {
     fn hud_editor_hides_the_setting_control_while_settings_are_closed() {
         let mut editor = editor_with_fps(Some(0));
         editor.set_settings(vec![HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: "format".into(),
             label: "Format".into(),
             kind: "CHOICE".into(),
@@ -5750,6 +5944,8 @@ mod tests {
     #[test]
     fn hud_editor_settings_show_their_values_and_fit_the_panel() {
         let row = |key: &str, kind: &str, value: &str, active: bool| HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: key.into(),
             label: key.into(),
             kind: kind.into(),
@@ -5816,6 +6012,8 @@ mod tests {
         let row = |kind: &str, value: &str| HudSetting {
             key: "option".into(),
             label: "Option".into(),
+            hint: String::new(),
+            group: String::new(),
             kind: kind.into(),
             value: value.into(),
             default: value.into(),

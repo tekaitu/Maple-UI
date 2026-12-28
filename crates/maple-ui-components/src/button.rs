@@ -287,8 +287,17 @@ impl Component for Button {
                 colors.primary_hover,
                 colors.primary_pressed,
             ),
-            ButtonStyle::Tonal => (colors.raised, colors.surface, colors.background),
-            ButtonStyle::Subtle => (Color::TRANSPARENT, colors.surface, colors.raised),
+            // The surface tokens are nearly the page color in a light theme, so feedback comes from the accent.
+            ButtonStyle::Tonal => (
+                colors.raised,
+                mix(colors.raised, colors.primary, 0.16),
+                mix(colors.raised, colors.primary, 0.28),
+            ),
+            ButtonStyle::Subtle => (
+                Color::TRANSPARENT,
+                colors.raised,
+                mix(colors.raised, colors.primary, 0.16),
+            ),
             ButtonStyle::Outline => (colors.surface, colors.raised, colors.background),
             ButtonStyle::Text => (Color::TRANSPARENT, colors.raised, colors.surface),
             ButtonStyle::Danger => (colors.danger, Color(0xFFF05E5E), Color(0xFFB92F38)),

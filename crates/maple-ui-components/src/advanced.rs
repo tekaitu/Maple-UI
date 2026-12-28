@@ -2255,6 +2255,7 @@ pub struct NavigationList {
     items: Vec<NavigationItem>,
     selected: usize,
     focused: bool,
+    icons_only: bool,
 }
 impl NavigationList {
     pub fn new(id: ComponentId, items: impl IntoIterator<Item = NavigationItem>) -> Self {
@@ -2264,6 +2265,7 @@ impl NavigationList {
             items: items.into_iter().collect(),
             selected: 0,
             focused: false,
+            icons_only: false,
         }
     }
     pub fn selected_index(&self) -> Option<usize> {
@@ -2273,6 +2275,10 @@ impl NavigationList {
         if i < self.items.len() && self.items[i].enabled {
             self.selected = i
         }
+    }
+    /// Leaves out the names where there is only room for the icons.
+    pub fn set_icons_only(&mut self, icons_only: bool) {
+        self.icons_only = icons_only;
     }
     fn next_enabled(&self, from: usize, delta: isize) -> usize {
         if self.items.is_empty() {
@@ -2391,7 +2397,10 @@ impl Component for NavigationList {
                     } else {
                         t.colors.muted
                     },
-                )
+                );
+                if self.icons_only {
+                    continue;
+                }
             }
             draw_label(
                 p,
@@ -2597,6 +2606,10 @@ impl EmptyState {
         self.icon = Some(glyph);
         self
     }
+    pub fn set_text(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.title = title.into();
+        self.body = body.into();
+    }
     pub fn with_action(mut self, label: impl Into<String>) -> Self {
         self.action = Some(label.into());
         self
@@ -2661,6 +2674,9 @@ impl Component for EmptyState {
         }
     }
     fn paint(&self, p: &mut dyn Painter, c: &UiContext) {
+        if self.bounds.is_empty() {
+            return;
+        }
         let t = c.theme();
         p.rounded_rect(
             self.bounds,
