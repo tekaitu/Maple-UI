@@ -1519,7 +1519,7 @@ impl Component for Dropdown {
             full_menu.width,
             full_menu.height * progress,
         );
-        painter.backdrop_blur(menu, 5.0);
+        painter.backdrop_blur(menu, 5.0, theme.corner_radius(0));
         painter.shadow(
             menu,
             theme.corner_radius(0),
@@ -1900,7 +1900,7 @@ impl Component for SearchableDropdown {
             popup_bounds.width,
             popup_bounds.height * progress,
         );
-        painter.backdrop_blur(popup, 5.0);
+        painter.backdrop_blur(popup, 5.0, theme.corner_radius(0));
         painter.rounded_rect(
             popup,
             theme.corner_radius(0),
@@ -2942,7 +2942,7 @@ impl Component for ContextMenu {
             popup_bounds.width,
             popup_bounds.height * progress,
         );
-        painter.backdrop_blur(popup, 5.0);
+        painter.backdrop_blur(popup, 5.0, theme.corner_radius(0));
         painter.shadow(
             popup,
             theme.corner_radius(0),
@@ -3121,7 +3121,7 @@ impl Component for Tooltip {
                 .clamp(0.0, (context.viewport().height - 20.0).max(0.0))
         };
         let rect = Rect::new(x, y, width, 20.0);
-        painter.backdrop_blur(rect, 3.0);
+        painter.backdrop_blur(rect, 3.0, theme.corner_radius(0));
         painter.rounded_rect(
             rect,
             theme.corner_radius(0),
@@ -3421,7 +3421,7 @@ impl Component for Dialog {
         let overlay = Color(((153.0 * progress) as u32) << 24);
         painter.rounded_rect(self.bounds, 0.0, overlay, Color::TRANSPARENT);
         let panel = self.panel_bounds(context);
-        painter.backdrop_blur(panel, 8.0);
+        painter.backdrop_blur(panel, 8.0, theme.corner_radius(2));
         painter.shadow(
             panel,
             theme.corner_radius(2),

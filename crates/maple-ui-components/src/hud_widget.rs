@@ -31,6 +31,7 @@ pub struct HudWidget {
     locked: bool,
     gesture: EditGesture,
     pointer_start: Point,
+    pointer_last: Point,
     bounds_start: Rect,
     snap: Option<f32>,
     snap_targets: Vec<Rect>,
@@ -61,6 +62,7 @@ impl HudWidget {
             locked: false,
             gesture: EditGesture::None,
             pointer_start: Point::default(),
+            pointer_last: Point::default(),
             bounds_start: bounds,
             snap: None,
             snap_targets: Vec::new(),
@@ -173,6 +175,13 @@ impl HudWidget {
         });
     }
 
+    /// Where the name of the selected widget starts, above it. At the top edge the name would be cut in half, and the
+    /// toolbar needs the other sides. A linked widget above is moved along, so the name would stay on top of it.
+    pub fn name_top(&self) -> Option<f32> {
+        let top = self.bounds.y - 14.0;
+        (top >= 0.0 && self.reach[1] <= 0.0).then_some(top)
+    }
+
     /// Marks this widget as moving along with the selected one.
     pub fn set_companion_selected(&mut self, selected: bool) {
         self.companion_selected = selected;
@@ -236,6 +245,25 @@ impl HudWidget {
         })
     }
 
+    /// A widget grows as a whole, so the corner follows the pointer along the widget's diagonal. A host may answer with a
+    /// slightly different size, and has the last word about the smallest one.
+    fn resize(&mut self, dx: f32, dy: f32, viewport: Size) {
+        let start = self.bounds_start;
+        let (width, height) = (start.width.max(1.0), start.height.max(1.0));
+        let room = Size::new(
+            self.maximum.width.min(viewport.width - start.x),
+            self.maximum.height.min(viewport.height - start.y),
+        );
+        let largest = (room.width / width).min(room.height / height).max(0.1);
+        let smallest = (self.minimum.width / width)
+            .min(self.minimum.height / height)
+            .min(largest);
+        let ratio = 1.0 + (dx * width + dy * height) / (width * width + height * height);
+        let ratio = ratio.clamp(smallest, largest);
+        self.bounds.width = width * ratio;
+        self.bounds.height = height * ratio;
+    }
+
     fn clamp_to_viewport(&mut self, context: &UiContext) {
         let viewport = context.viewport();
         let max_width = self.maximum.width.min(viewport.width).max(1.0);
@@ -281,6 +309,10 @@ impl Component for HudWidget {
     fn focusable(&self) -> bool {
         !self.removed
     }
+    /// A removed widget is not on the screen, so it must not take clicks meant for what is there.
+    fn hit_test_visible(&self) -> bool {
+        !self.removed
+    }
     fn accessibility(&self) -> Option<AccessibilityNode> {
         Some(AccessibilityNode {
             id: self.id,
@@ -302,10 +334,15 @@ impl Component for HudWidget {
                 true
             }
             UiEvent::PointerMoved { position } => {
-                self.hovered = self.bounds.contains(position);
+                self.hovered = !self.removed && self.bounds.contains(position);
                 if self.gesture == EditGesture::None {
                     return self.hovered;
                 }
+                // Screens also report a pointer that rests; the host's answer to the last move must then stay.
+                if position == self.pointer_last {
+                    return true;
+                }
+                self.pointer_last = position;
                 let dx = position.x - self.pointer_start.x;
                 let dy = position.y - self.pointer_start.y;
                 match self.gesture {
@@ -330,10 +367,8 @@ impl Component for HudWidget {
                         self.guide_y = guide_y;
                     }
                     EditGesture::Resize => {
-                        self.bounds.width = (self.bounds_start.width + dx)
-                            .clamp(self.minimum.width, self.maximum.width);
-                        self.bounds.height = (self.bounds_start.height + dy)
-                            .clamp(self.minimum.height, self.maximum.height);
+                        self.resize(dx, dy, context.viewport());
+                        return true;
                     }
                     EditGesture::None => {}
                 }
@@ -346,6 +381,7 @@ impl Component for HudWidget {
             } if !self.removed && self.bounds.contains(position) => {
                 self.selected = true;
                 self.pointer_start = position;
+                self.pointer_last = position;
                 self.bounds_start = self.bounds;
                 self.gesture = if self.locked {
                     EditGesture::None
@@ -413,10 +449,7 @@ impl Component for HudWidget {
         if self.selected {
             let handle = self.handle_bounds();
             painter.rounded_rect(handle, 2.0, accent, context.theme().colors.text);
-            // At the top edge the name would be cut in half, and the toolbar needs the other sides. A linked widget above is
-            // moved along, so the name would stay on top of it.
-            let label_y = self.bounds.y - 14.0;
-            if label_y >= 0.0 && self.reach[1] <= 0.0 {
+            if let Some(label_y) = self.name_top() {
                 painter.styled_text(
                     &self.label,
                     self.bounds.x,
@@ -508,6 +541,10 @@ mod tests {
         assert!(widget.bounds.x + widget.bounds.width <= 200.0);
         assert!(widget.bounds.y + widget.bounds.height <= 100.0);
         assert!(widget.bounds.width <= 150.0);
+        let start = widget.bounds_start;
+        let ratio = widget.bounds.width / start.width;
+        assert!(ratio > 1.0, "it grew");
+        assert!((widget.bounds.height / start.height - ratio).abs() < 0.001);
     }
 
     #[test]

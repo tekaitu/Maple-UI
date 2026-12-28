@@ -69,8 +69,8 @@ pub trait Painter {
         _axis: GradientAxis,
     ) {
     }
-    /// Blurs the already-rendered host backdrop under this region. Hosts may opt out.
-    fn backdrop_blur(&mut self, _rect: crate::Rect, _radius: f32) {}
+    /// Blurs the already-rendered host backdrop under this region, whose corners are rounded by `corner`. Hosts may opt out.
+    fn backdrop_blur(&mut self, _rect: crate::Rect, _radius: f32, _corner: f32) {}
     /// Draws one host-provided atlas glyph. IDs are opaque to the framework.
     fn icon(&mut self, _id: u32, _rect: crate::Rect, _color: Color) {}
     /// Draws a host-registered image. Unknown handles are ignored by the backend.
