@@ -1,4 +1,4 @@
-use crate::{Color, TextStyle};
+use crate::{website_tokens, Color, TextStyle};
 
 /// Named density variant used by reusable controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -33,18 +33,45 @@ pub struct ComponentMetrics {
 impl ComponentMetrics {
     pub const fn maple() -> Self {
         Self {
-            control_height: [24.0, 28.0, 36.0],
-            button_horizontal_padding: [10.0, 12.0, 16.0],
-            button_min_width: [56.0, 68.0, 84.0],
-            icon_button_extent: [24.0, 32.0, 40.0],
-            row_height: [24.0, 28.0, 36.0],
-            option_height: [20.0, 22.0, 28.0],
+            control_height: [
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_HEIGHTS_LARGE,
+            ],
+            button_horizontal_padding: [
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_PADDING_X_LARGE,
+            ],
+            button_min_width: [
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_BUTTON_MIN_WIDTHS_LARGE,
+            ],
+            icon_button_extent: [
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_ICON_EXTENTS_LARGE,
+            ],
+            row_height: [
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_ROW_HEIGHTS_LARGE,
+            ],
+            option_height: [
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_COMPACT,
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_STANDARD,
+                website_tokens::MINECRAFT_CONTROLS_OPTION_HEIGHTS_LARGE,
+            ],
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThemeVariant {
+    MapleLight,
+    MapleDark,
+    /// Compatibility variant for callers that still explicitly request graphite.
     MapleGraphite,
     Forest,
 }
@@ -69,7 +96,7 @@ pub struct ThemePalette {
     pub shadow: Color,
 }
 
-/// Theme tokens shared by components; the default is Maple Graphite with Maple orange.
+/// Theme tokens shared by components; the default matches the Maple Website's light palette.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub variant: ThemeVariant,
@@ -82,35 +109,89 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub const fn maple_graphite() -> Self {
+    pub const fn maple_light() -> Self {
         Self {
-            variant: ThemeVariant::MapleGraphite,
+            variant: ThemeVariant::MapleLight,
             colors: ThemePalette {
-                background: Color(0xFF111318),
-                surface: Color(0xFF1B1F25),
-                raised: Color(0xFF252A31),
-                border: Color(0xFF40464F),
-                border_focus: Color(0xFFFFBB7E),
-                text: Color(0xFFF2F3F5),
-                muted: Color(0xFFB8BCC3),
-                primary: Color(0xFFE25303),
-                primary_hover: Color(0xFFF06418),
-                primary_pressed: Color(0xFFB94000),
-                selected: Color(0xFF56311F),
-                disabled: Color(0xFF4A4D52),
-                danger: Color(0xFFE24B4B),
-                shadow: Color(0x52000000),
+                background: website_tokens::LIGHT_BACKGROUND_PRIMARY,
+                surface: website_tokens::LIGHT_SURFACE,
+                raised: website_tokens::LIGHT_SURFACE_ELEVATED,
+                border: Color(0x24E25303),
+                border_focus: website_tokens::LIGHT_ACCENT,
+                text: website_tokens::LIGHT_TEXT_PRIMARY,
+                muted: website_tokens::LIGHT_TEXT_SECONDARY,
+                primary: website_tokens::LIGHT_ACCENT,
+                primary_hover: website_tokens::LIGHT_ACCENT_DEEP,
+                primary_pressed: website_tokens::LIGHT_ACCENT_DEEP,
+                selected: website_tokens::LIGHT_BACKGROUND_SECONDARY,
+                disabled: Color(0xFF9AA3B2),
+                danger: Color(0xFFB91C1C),
+                shadow: Color(0x1F0F172A),
             },
-            spacing: [4.0, 8.0, 12.0, 16.0, 24.0],
-            radius: [4.0, 8.0, 12.0],
-            control_height: 28.0,
+            spacing: [
+                website_tokens::MINECRAFT_SPACING_1,
+                website_tokens::MINECRAFT_SPACING_2,
+                website_tokens::MINECRAFT_SPACING_3,
+                website_tokens::MINECRAFT_SPACING_4,
+                website_tokens::MINECRAFT_SPACING_5,
+            ],
+            radius: [
+                website_tokens::MINECRAFT_RADIUS_CONTROL,
+                website_tokens::MINECRAFT_RADIUS_CARD,
+                website_tokens::MINECRAFT_RADIUS_PANEL,
+            ],
+            control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
             metrics: ComponentMetrics::maple(),
             text: TextStyle::body(),
         }
     }
 
+    pub const fn maple_dark() -> Self {
+        Self {
+            variant: ThemeVariant::MapleDark,
+            colors: ThemePalette {
+                background: website_tokens::DARK_BACKGROUND_PRIMARY,
+                surface: website_tokens::DARK_SURFACE,
+                raised: website_tokens::DARK_SURFACE_ELEVATED,
+                border: Color(0xFF302A27),
+                border_focus: website_tokens::DARK_ACCENT_BRIGHT,
+                text: website_tokens::DARK_TEXT_PRIMARY,
+                muted: website_tokens::DARK_TEXT_SECONDARY,
+                primary: website_tokens::DARK_ACCENT,
+                primary_hover: website_tokens::DARK_ACCENT_BRIGHT,
+                primary_pressed: website_tokens::DARK_ACCENT_DEEP,
+                selected: Color(0xFF33231C),
+                disabled: Color(0xFF5C5A58),
+                danger: Color(0xFFEF6B6B),
+                shadow: Color(0xAA000000),
+            },
+            spacing: [
+                website_tokens::MINECRAFT_SPACING_1,
+                website_tokens::MINECRAFT_SPACING_2,
+                website_tokens::MINECRAFT_SPACING_3,
+                website_tokens::MINECRAFT_SPACING_4,
+                website_tokens::MINECRAFT_SPACING_5,
+            ],
+            radius: [
+                website_tokens::MINECRAFT_RADIUS_CONTROL,
+                website_tokens::MINECRAFT_RADIUS_CARD,
+                website_tokens::MINECRAFT_RADIUS_PANEL,
+            ],
+            control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
+            metrics: ComponentMetrics::maple(),
+            text: TextStyle::body(),
+        }
+    }
+
+    /// Legacy graphite entry point. New code should choose `maple_light` or `maple_dark`.
+    pub const fn maple_graphite() -> Self {
+        let mut theme = Self::maple_dark();
+        theme.variant = ThemeVariant::MapleGraphite;
+        theme
+    }
+
     pub const fn forest() -> Self {
-        let mut theme = Self::maple_graphite();
+        let mut theme = Self::maple_dark();
         theme.variant = ThemeVariant::Forest;
         theme.colors.primary = Color(0xFF36B77A);
         theme.colors.primary_hover = Color(0xFF4BCE8C);
@@ -151,6 +232,73 @@ fn metric(values: [f32; 3], size: ComponentSize) -> f32 {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::maple_graphite()
+        Self::maple_light()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Theme, ThemeVariant};
+
+    #[test]
+    fn default_theme_matches_the_website_light_contract() {
+        let theme = Theme::default();
+        assert_eq!(theme.variant, ThemeVariant::MapleLight);
+        assert_eq!(
+            theme.colors.background,
+            crate::website_tokens::LIGHT_BACKGROUND_PRIMARY
+        );
+        assert_eq!(theme.colors.surface, crate::website_tokens::LIGHT_SURFACE);
+        assert_eq!(
+            theme.colors.raised,
+            crate::website_tokens::LIGHT_SURFACE_ELEVATED
+        );
+        assert_eq!(theme.colors.primary, crate::website_tokens::LIGHT_ACCENT);
+        assert_eq!(theme.radius[1], 9.0);
+        assert_eq!(theme.radius[0], 9.0);
+        assert_eq!(theme.control_height, 28.0);
+    }
+
+    #[test]
+    fn platform_dimensions_are_independent_of_shared_brand_colors() {
+        assert_eq!(
+            crate::website_tokens::WEBSITE_CONTROLS_HEIGHTS_STANDARD,
+            40.0
+        );
+        assert_eq!(
+            crate::website_tokens::LAUNCHER_CONTROLS_HEIGHTS_STANDARD,
+            40.0
+        );
+        assert_eq!(
+            crate::website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
+            28.0
+        );
+        assert_eq!(
+            Theme::default().colors.primary,
+            crate::website_tokens::LIGHT_ACCENT
+        );
+        assert_ne!(
+            crate::website_tokens::WEBSITE_RADIUS_CONTROL,
+            crate::website_tokens::MINECRAFT_RADIUS_CONTROL
+        );
+    }
+
+    #[test]
+    fn dark_theme_uses_the_website_charcoal_and_ember_ramp() {
+        let theme = Theme::maple_dark();
+        assert_eq!(theme.variant, ThemeVariant::MapleDark);
+        assert_eq!(
+            theme.colors.background,
+            crate::website_tokens::DARK_BACKGROUND_PRIMARY
+        );
+        assert_eq!(theme.colors.primary, crate::website_tokens::DARK_ACCENT);
+        assert_eq!(
+            theme.colors.primary_hover,
+            crate::website_tokens::DARK_ACCENT_BRIGHT
+        );
+        assert_eq!(
+            theme.colors.primary_pressed,
+            crate::website_tokens::DARK_ACCENT_DEEP
+        );
     }
 }

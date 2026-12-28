@@ -22,9 +22,9 @@ use maple_ui_components::{
     Slider, StatusLabel, Switch, Tabs, TextField, ToastCenter, ToastTone, Tooltip, VirtualList,
 };
 use maple_ui_core::{
-    Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, FontMetrics, Key,
-    LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle, TextureHandle,
-    Theme, UiEvent, UiTree,
+    website_tokens, Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension,
+    FontMetrics, Key, LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle,
+    TextureHandle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
 
@@ -90,6 +90,36 @@ const SECTION_HEADER: ComponentId = ComponentId(72);
 const DIVIDER: ComponentId = ComponentId(73);
 const GLYPH_ICON: ComponentId = ComponentId(74);
 const MAPLE_IMAGE: ComponentId = ComponentId(75);
+
+/// Number of colours in the host palette; both ends of the JNI contract check it.
+const PALETTE_LEN: usize = 23;
+
+/// Maps the host's flat palette onto theme roles, so every native screen follows the player's chosen Maple theme.
+fn theme_from_palette(palette: &[i32]) -> Theme {
+    let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
+    let mut theme = Theme {
+        radius: [
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_CONTROL,
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_CARD,
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_PANEL,
+        ],
+        ..Theme::default()
+    };
+    theme.colors.background = color(13);
+    theme.colors.surface = color(1);
+    theme.colors.raised = color(2);
+    theme.colors.border = color(3);
+    theme.colors.border_focus = color(4);
+    theme.colors.text = color(5);
+    theme.colors.muted = color(6);
+    theme.colors.primary = color(7);
+    theme.colors.primary_hover = color(8);
+    theme.colors.primary_pressed = color(9);
+    theme.colors.selected = color(10);
+    theme.colors.danger = color(11);
+    theme.colors.disabled = color(0);
+    theme
+}
 
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
@@ -182,15 +212,31 @@ struct Session {
     dialog_scope: bool,
     toasts: ToastCenter,
     hud_editor: Option<HudEditorState>,
+    dashboard_theme: Option<Theme>,
 }
 
 struct DashboardData {
     in_world: bool,
+    hero_title: String,
+    hero_description: String,
+    primary_action: String,
+    runtime_label: String,
     account: String,
     enabled_modules: u32,
     module_total: u32,
     unread: i32,
+    quick_actions: Vec<DashboardAction>,
     featured: Vec<(String, String)>,
+    geometry: Vec<f32>,
+    palette: Vec<i32>,
+}
+
+struct DashboardAction {
+    id: i32,
+    icon: u32,
+    title: String,
+    description: String,
+    enabled: bool,
 }
 
 const HUD_TOOLBAR_SETTINGS: ComponentId = ComponentId(310);
@@ -202,6 +248,11 @@ const HUD_ACTION_CUSTOMIZE: ComponentId = ComponentId(320);
 const HUD_ACTION_ENABLE: ComponentId = ComponentId(321);
 const HUD_ACTION_LOCK: ComponentId = ComponentId(322);
 const HUD_ACTION_REMOVE: ComponentId = ComponentId(323);
+const HUD_ACTION_PANEL: ComponentId = ComponentId(346);
+const HUD_ACTION_CUSTOMIZE_TOOLTIP: ComponentId = ComponentId(347);
+const HUD_ACTION_ENABLE_TOOLTIP: ComponentId = ComponentId(348);
+const HUD_ACTION_LOCK_TOOLTIP: ComponentId = ComponentId(349);
+const HUD_ACTION_REMOVE_TOOLTIP: ComponentId = ComponentId(350);
 const HUD_SEARCH: ComponentId = ComponentId(330);
 const HUD_LIST: ComponentId = ComponentId(331);
 const HUD_RESTORE: ComponentId = ComponentId(332);
@@ -213,6 +264,13 @@ const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
 const HUD_SETTINGS_LIST: ComponentId = ComponentId(343);
 const HUD_SETTINGS_CONTROL: ComponentId = ComponentId(344);
 const HUD_CONTEXT_MENU: ComponentId = ComponentId(345);
+const ICON_DELETE: u32 = 17;
+const ICON_SETTINGS: u32 = 8;
+const ICON_COSMETICS: u32 = 2;
+const ICON_CHAT: u32 = 7;
+const ICON_EYE: u32 = 26;
+const ICON_EYE_OFF: u32 = 57;
+const ICON_LOCK: u32 = 53;
 
 #[derive(Clone)]
 struct HudEditorItem {
@@ -222,7 +280,6 @@ struct HudEditorItem {
     enabled: bool,
     removed: bool,
     locked: bool,
-    resizable: bool,
 }
 
 /// Production HUD editor state. Minecraft owns widget contents and configuration writes;
@@ -262,11 +319,13 @@ impl HudEditorState {
         width: f32,
         height: f32,
         scale: f32,
+        theme: Theme,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
         let mut tree = UiTree::new(width, height, scale);
+        tree.set_theme(theme);
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
         }
@@ -341,17 +400,59 @@ impl HudEditorState {
                 .with_icon(TextureHandle(1))
                 .with_backdrop_blur(4.0),
         );
+        self.add(Panel::new(HUD_ACTION_PANEL, "").with_shadow_spread(6.0));
         self.add(Panel::new(HUD_LIST_PANEL, "WIDGETS").with_backdrop_blur(4.0));
         self.add(Panel::new(HUD_SETTINGS_PANEL, "WIDGET SETTINGS").with_backdrop_blur(4.0));
         self.add(Button::new(HUD_TOOLBAR_SETTINGS, "Settings").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_TOOLBAR_WIDGETS, "Widgets").with_style(ButtonStyle::Tonal));
-        self.add(Button::new(HUD_TOOLBAR_SOCIAL, "Friends").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics").with_style(ButtonStyle::Subtle));
+        self.add(
+            Button::new(HUD_TOOLBAR_SOCIAL, "Friends")
+                .with_atlas_icon(ICON_CHAT)
+                .with_atlas_icon_extent(10.0)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics")
+                .with_atlas_icon(ICON_COSMETICS)
+                .with_atlas_icon_extent(10.0)
+                .with_style(ButtonStyle::Subtle),
+        );
         self.add(Button::new(HUD_TOOLBAR_DONE, "Done").with_style(ButtonStyle::Primary));
-        self.add(Button::new(HUD_ACTION_CUSTOMIZE, "Options").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_ACTION_ENABLE, "Disable").with_style(ButtonStyle::Tonal));
-        self.add(Button::new(HUD_ACTION_LOCK, "Lock").with_style(ButtonStyle::Subtle));
-        self.add(Button::new(HUD_ACTION_REMOVE, "Remove").with_style(ButtonStyle::Danger));
+        self.add(
+            Button::new(HUD_ACTION_CUSTOMIZE, "Widget settings")
+                .with_atlas_icon(ICON_SETTINGS)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_ENABLE, "Toggle widget visibility")
+                .with_atlas_icon(ICON_EYE)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_LOCK, "Toggle widget position lock")
+                .with_atlas_icon(ICON_LOCK)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Button::new(HUD_ACTION_REMOVE, "Remove widget")
+                .with_atlas_icon(ICON_DELETE)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_CUSTOMIZE_TOOLTIP, "Widget settings")
+                .for_focus(HUD_ACTION_CUSTOMIZE),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_ENABLE_TOOLTIP, "Toggle widget visibility")
+                .for_focus(HUD_ACTION_ENABLE),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_LOCK_TOOLTIP, "Lock or unlock widget position")
+                .for_focus(HUD_ACTION_LOCK),
+        );
+        self.add(
+            Tooltip::new(HUD_ACTION_REMOVE_TOOLTIP, "Remove widget").for_focus(HUD_ACTION_REMOVE),
+        );
         self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
         self.add(Button::new(HUD_RESTORE, "Remove / restore").with_style(ButtonStyle::Tonal));
@@ -373,45 +474,64 @@ impl HudEditorState {
     }
 
     fn layout(&mut self, width: f32, height: f32) {
-        self.tree.set_theme(Theme::maple_graphite());
-        let top_y = 8.0;
-        let bottom_y = (height - 44.0).max(8.0);
+        let compact = width < website_tokens::MINECRAFT_HUD_EDITOR_COMPACT_BREAKPOINT_WIDTH
+            || height < website_tokens::MINECRAFT_HUD_EDITOR_COMPACT_BREAKPOINT_HEIGHT;
+        let margin = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_MARGIN;
+        let compact_margin = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_SIDE_MARGIN;
+        let minimum_width = 56.0;
+        let available_width = (width - compact_margin * 2.0).max(minimum_width);
+        let panel_width = if compact {
+            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_WIDTH.min(available_width)
+        } else {
+            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_WIDTH
+                .min((width - margin * 2.0).max(minimum_width))
+        };
+        let panel_x = ((width - panel_width) * 0.5).max(compact_margin);
+        let panel_height = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_HEIGHT;
+        let button_height = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_HEIGHT;
+        let top_y = margin;
+        let bottom_y = (height - margin - panel_height).max(margin);
         let overlap_count = |y: f32, items: &[HudEditorItem]| {
             items
                 .iter()
                 .filter(|item| {
                     !item.removed
-                        && item.bounds.x < width * 0.5 + 152.0
-                        && item.bounds.x + item.bounds.width > width * 0.5 - 152.0
-                        && item.bounds.y < y + 36.0
+                        && item.bounds.x < panel_x + panel_width
+                        && item.bounds.x + item.bounds.width > panel_x
+                        && item.bounds.y < y + panel_height
                         && item.bounds.y + item.bounds.height > y
                 })
                 .count()
         };
-        let bar_y = if overlap_count(bottom_y, &self.items) < overlap_count(top_y, &self.items) {
+        // Match the Java fallback's tie-break: prefer the bottom dock when both edges are equally clear.
+        // This keeps the editor chrome in the same place on an empty HUD and avoids a renderer-dependent jump.
+        let bar_y = if overlap_count(bottom_y, &self.items) <= overlap_count(top_y, &self.items) {
             bottom_y
         } else {
             top_y
         };
-        let panel_width = width.clamp(56.0, 340.0) - 16.0;
-        let panel_x = ((width - panel_width) * 0.5).max(8.0);
         self.tree.set_bounds(
             HUD_TOOLBAR_PANEL,
-            Rect::new(panel_x, bar_y, panel_width, 38.0),
+            Rect::new(panel_x, bar_y, panel_width, panel_height),
         );
-        let toolbar = Rect::new(
-            panel_x + 32.0,
-            bar_y + 7.0,
-            (panel_width - 40.0).max(0.0),
-            24.0,
-        );
-        let compact = toolbar.width < 280.0;
-        let gap = 4.0;
-        let widths = if compact {
-            [46.0, 44.0, 40.0, 48.0, 40.0]
+        let button_widths = if compact {
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_COMPACT_WIDTH,
+            ]
         } else {
-            [58.0, 54.0, 48.0, 62.0, 46.0]
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_WIDTH,
+            ]
         };
+        let gap = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_GAP;
         let labels = [
             HUD_TOOLBAR_SETTINGS,
             HUD_TOOLBAR_WIDGETS,
@@ -419,14 +539,18 @@ impl HudEditorState {
             HUD_TOOLBAR_COSMETICS,
             HUD_TOOLBAR_DONE,
         ];
-        let base_width: f32 = widths.iter().sum();
-        let fit = ((toolbar.width - gap * 4.0) / base_width).clamp(0.5, 1.0);
-        let widths = widths.map(|button_width| button_width * fit);
-        let total: f32 = widths.iter().sum::<f32>() + gap * 4.0;
-        let mut x = toolbar.x + (toolbar.width - total).max(0.0) * 0.5;
-        for (id, button_width) in labels.into_iter().zip(widths) {
+        let mut x = panel_x + website_tokens::MINECRAFT_HUD_EDITOR_DOCK_CONTENT_INSET;
+        let button_y = bar_y + (panel_height - button_height) * 0.5;
+        let palette = self.tree.context().theme().colors;
+        for (id, button_width) in labels.into_iter().zip(button_widths) {
             self.tree
-                .set_bounds(id, Rect::new(x, toolbar.y, button_width, toolbar.height));
+                .set_bounds(id, Rect::new(x, button_y, button_width, button_height));
+            if id == HUD_TOOLBAR_SOCIAL || id == HUD_TOOLBAR_COSMETICS {
+                if let Some(button) = self.tree.component_mut::<Button>(id) {
+                    button.set_atlas_icon_color(palette.muted);
+                    button.set_atlas_icon_hover_color(palette.text);
+                }
+            }
             x += button_width + gap;
         }
 
@@ -493,6 +617,11 @@ impl HudEditorState {
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
                 HUD_ACTION_REMOVE,
+                HUD_ACTION_PANEL,
+                HUD_ACTION_CUSTOMIZE_TOOLTIP,
+                HUD_ACTION_ENABLE_TOOLTIP,
+                HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_REMOVE_TOOLTIP,
                 HUD_RESET_POSITION,
                 HUD_RESET_OPTIONS,
             ] {
@@ -514,33 +643,68 @@ impl HudEditorState {
             return;
         };
         let item = &self.items[index];
-        let tool_width = if item.resizable { 214.0 } else { 168.0 };
-        let tool_x = item
-            .bounds
-            .x
-            .clamp(6.0, (width - tool_width - 6.0).max(6.0));
-        let tool_y = if item.bounds.y >= 40.0 {
-            item.bounds.y - 30.0
-        } else {
-            (item.bounds.y + item.bounds.height + 8.0).min(height - 30.0)
-        };
-        let mut action_x = tool_x;
-        for (id, bw) in [
-            (HUD_ACTION_CUSTOMIZE, 48.0),
-            (HUD_ACTION_ENABLE, 56.0),
-            (HUD_ACTION_LOCK, 44.0),
-            (HUD_ACTION_REMOVE, 54.0),
-        ] {
-            self.tree.set_bounds(
-                id,
-                Rect::new(
-                    action_x,
-                    tool_y.max(52.0).min((height - 32.0).max(52.0)),
-                    bw,
-                    24.0,
-                ),
+        let toolbar_width = 69.0;
+        let toolbar_height = 19.0;
+        let obstacles = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(other, candidate)| *other != index && !candidate.removed)
+            .map(|(_, candidate)| candidate.bounds)
+            .collect::<Vec<_>>();
+        let toolbar = hud_toolbar_bounds(
+            item.bounds,
+            toolbar_width,
+            toolbar_height,
+            width,
+            height,
+            &obstacles,
+        );
+        self.tree.set_bounds(HUD_ACTION_PANEL, toolbar);
+        let action_ids = [
+            HUD_ACTION_CUSTOMIZE,
+            HUD_ACTION_ENABLE,
+            HUD_ACTION_LOCK,
+            HUD_ACTION_REMOVE,
+        ];
+        let action_tooltips = [
+            HUD_ACTION_CUSTOMIZE_TOOLTIP,
+            HUD_ACTION_ENABLE_TOOLTIP,
+            HUD_ACTION_LOCK_TOOLTIP,
+            HUD_ACTION_REMOVE_TOOLTIP,
+        ];
+        let colors = self.tree.context().theme().colors;
+        for (slot, (id, tooltip_id)) in action_ids.into_iter().zip(action_tooltips).enumerate() {
+            let bounds = Rect::new(
+                toolbar.x + 4.0 + slot as f32 * 16.0,
+                toolbar.y + 3.0,
+                13.0,
+                13.0,
             );
-            action_x += bw + 4.0;
+            self.tree.set_bounds(id, bounds);
+            self.tree.set_bounds(tooltip_id, bounds);
+            if let Some(button) = self.tree.component_mut::<Button>(id) {
+                button.set_atlas_icon(match slot {
+                    0 => ICON_SETTINGS,
+                    1 if item.enabled => ICON_EYE,
+                    1 => ICON_EYE_OFF,
+                    2 => ICON_LOCK,
+                    _ => ICON_DELETE,
+                });
+                button.set_atlas_icon_color(if slot == 2 && item.locked {
+                    colors.primary
+                } else {
+                    colors.muted
+                });
+                button.set_atlas_icon_hover_color(if slot == 3 {
+                    colors.danger
+                } else if slot == 2 && item.locked {
+                    colors.primary_hover
+                } else {
+                    colors.text
+                });
+                button.set_selected(slot == 2 && item.locked);
+            }
         }
         self.tree.set_bounds(HUD_RESET_POSITION, hidden);
         self.tree.set_bounds(HUD_RESET_OPTIONS, hidden);
@@ -591,6 +755,11 @@ impl HudEditorState {
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
                 HUD_ACTION_REMOVE,
+                HUD_ACTION_PANEL,
+                HUD_ACTION_CUSTOMIZE_TOOLTIP,
+                HUD_ACTION_ENABLE_TOOLTIP,
+                HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_REMOVE_TOOLTIP,
             ] {
                 self.tree.set_bounds(id, hidden);
             }
@@ -925,7 +1094,6 @@ impl HudEditorState {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
-        self.tree.set_theme(Theme::maple_graphite());
         self.commands.clear();
         self.tree.paint(&mut self.commands);
         if self.resize_dialog.is_open() {
@@ -1436,12 +1604,13 @@ impl HudEditorState {
                 if let Some(index) = self.selected {
                     self.pending_reset = Some((index, true));
                     self.resize_dialog.set_content(
-                        "Reset widget options",
+                        "Reset Options",
                         format!(
                             "Restore the default options for {}?",
                             self.items[index].label
                         ),
                     );
+                    self.resize_dialog.set_actions("Reset", "Cancel");
                     self.resize_dialog
                         .open_at(self.tree.context().time_seconds());
                 }
@@ -1498,7 +1667,7 @@ impl HudEditorState {
         enabled: bool,
         removed: bool,
         locked: bool,
-        resizable: bool,
+        _resizable: bool,
     ) {
         if index >= self.items.len() {
             return;
@@ -1508,7 +1677,6 @@ impl HudEditorState {
             enabled,
             removed,
             locked,
-            resizable,
             ..self.items[index].clone()
         };
         self.last_bounds[index] = bounds;
@@ -1535,6 +1703,73 @@ struct HudSetting {
     max: f32,
     step: f32,
     active: bool,
+}
+
+fn hud_rect_overlap(a: Rect, b: Rect) -> f32 {
+    ((a.x + a.width).min(b.x + b.width) - a.x.max(b.x)).max(0.0)
+        * ((a.y + a.height).min(b.y + b.height) - a.y.max(b.y)).max(0.0)
+}
+
+/// Mirrors the Minecraft adapter's compact selection toolbar placement order and collision scoring.
+fn hud_toolbar_bounds(
+    widget: Rect,
+    toolbar_width: f32,
+    toolbar_height: f32,
+    screen_width: f32,
+    screen_height: f32,
+    obstacles: &[Rect],
+) -> Rect {
+    let gap = 6.0;
+    let center_x = widget.x + (widget.width - toolbar_width) * 0.5;
+    let center_y = widget.y + (widget.height - toolbar_height) * 0.5;
+    let candidates = [
+        Rect::new(
+            center_x,
+            widget.y + widget.height + gap,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            widget.x + widget.width + gap,
+            center_y,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            widget.x - toolbar_width - gap,
+            center_y,
+            toolbar_width,
+            toolbar_height,
+        ),
+        Rect::new(
+            center_x,
+            widget.y - toolbar_height - gap,
+            toolbar_width,
+            toolbar_height,
+        ),
+    ];
+    let mut best = Rect::default();
+    let mut best_score = f32::INFINITY;
+    for candidate in candidates {
+        let x = candidate
+            .x
+            .clamp(4.0, (screen_width - toolbar_width - 4.0).max(4.0));
+        let y = candidate
+            .y
+            .clamp(4.0, (screen_height - toolbar_height - 4.0).max(4.0));
+        let bounded = Rect::new(x, y, toolbar_width, toolbar_height);
+        let overlap = obstacles
+            .iter()
+            .fold(hud_rect_overlap(bounded, widget), |total, obstacle| {
+                total + hud_rect_overlap(bounded, *obstacle)
+            });
+        let score = overlap * 10.0 + (x - candidate.x).abs() + (y - candidate.y).abs();
+        if score < best_score {
+            best = bounded;
+            best_score = score;
+        }
+    }
+    best
 }
 
 fn parse_maple_color(value: &str) -> maple_ui_core::Color {
@@ -1655,7 +1890,10 @@ impl Session {
             } else {
                 ComponentId(7)
             }),
-            Box::new(Dropdown::new(DROPDOWN, ["Graphite", "Forest"])),
+            Box::new(Dropdown::new(
+                DROPDOWN,
+                ["Maple Light", "Maple Dark", "Forest"],
+            )),
         )
         .unwrap();
         tree.add(
@@ -1668,7 +1906,8 @@ impl Session {
                 SearchableDropdown::new(
                     SEARCHABLE_DROPDOWN,
                     [
-                        "Maple Graphite",
+                        "Maple Light",
+                        "Maple Dark",
                         "Forest",
                         "Ocean",
                         "Sunset",
@@ -2070,7 +2309,14 @@ impl Session {
             Some(ComponentId(81)),
             Box::new(SearchableMultiSelect::new(
                 MULTI_SELECT,
-                ["Graphite", "Forest", "Ocean", "Sunset", "Dusk", "Dawn"],
+                [
+                    "Maple Light",
+                    "Maple Dark",
+                    "Forest",
+                    "Ocean",
+                    "Sunset",
+                    "Dawn",
+                ],
             )),
         )
         .unwrap();
@@ -2351,6 +2597,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            dashboard_theme: None,
         }
     }
 
@@ -2358,6 +2605,7 @@ impl Session {
         width: f32,
         height: f32,
         scale: f32,
+        theme: Theme,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
@@ -2384,10 +2632,12 @@ impl Session {
                 width,
                 height,
                 scale,
+                theme,
                 items,
                 selected,
                 text_measurer,
             )),
+            dashboard_theme: None,
         }
     }
 
@@ -2398,13 +2648,230 @@ impl Session {
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         data: DashboardData,
     ) -> Self {
+        if data.geometry.len() == 72 && data.palette.len() == PALETTE_LEN {
+            return Self::dashboard_from_shared_spec(width, height, scale, text_measurer, data);
+        }
+        Self::dashboard_legacy(width, height, scale, text_measurer, data)
+    }
+
+    fn dashboard_from_shared_spec(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+        data: DashboardData,
+    ) -> Self {
         let DashboardData {
-            in_world,
+            in_world: _,
+            hero_title,
+            hero_description,
+            primary_action,
+            runtime_label,
             account,
             enabled_modules,
             module_total,
             unread,
+            quick_actions,
             featured,
+            geometry,
+            palette,
+        } = data;
+        const HERO: ComponentId = ComponentId(101);
+        const HERO_TITLE: ComponentId = ComponentId(102);
+        const HERO_ACTION: ComponentId = ComponentId(103);
+        const HERO_COPY: ComponentId = ComponentId(104);
+        const HERO_ACCENT: ComponentId = ComponentId(105);
+        const QUICK: ComponentId = ComponentId(106);
+        const SIDE: ComponentId = ComponentId(120);
+        const SESSION_HEADING: ComponentId = ComponentId(125);
+        const SESSION_DIVIDER: ComponentId = ComponentId(126);
+        const FEATURED_HEADING: ComponentId = ComponentId(127);
+
+        let rect = |index: usize| {
+            let offset = index * 4;
+            Rect::new(
+                geometry[offset],
+                geometry[offset + 1],
+                geometry[offset + 2],
+                geometry[offset + 3],
+            )
+        };
+        let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
+        let theme = theme_from_palette(&palette);
+        let panel_radius = theme.corner_radius(2);
+
+        let mut tree = UiTree::new(width, height, scale);
+        if let Some(text_measurer) = text_measurer {
+            tree.set_text_measurer(text_measurer);
+        }
+        tree.set_theme(theme);
+
+        let mut hero = Panel::new(HERO, "")
+            .with_surface(color(0), panel_radius)
+            .with_shadow_spread(0.0);
+        hero.set_bounds(rect(0));
+        tree.add(None, Box::new(hero)).unwrap();
+        let mut accent = Panel::new(HERO_ACCENT, "")
+            .with_surface(color(7), 1.5)
+            .with_border_color(maple_ui_core::Color::TRANSPARENT)
+            .with_shadow_spread(0.0);
+        accent.set_bounds(rect(17));
+        tree.add(None, Box::new(accent)).unwrap();
+        let session_rect = rect(7);
+        if session_rect.width > 0.0 && session_rect.height > 0.0 {
+            let mut session = Panel::new(SIDE, "")
+                .with_surface(color(0), panel_radius)
+                .with_shadow_spread(0.0);
+            session.set_bounds(session_rect);
+            tree.add(None, Box::new(session)).unwrap();
+        }
+
+        let title_rect = rect(0);
+        let action_rect = rect(1);
+        let title_y = title_rect.y + (title_rect.height - 26.0) / 2.0;
+        let mut heading = StatusLabel::new(HERO_TITLE, hero_title)
+            .with_style(TextStyle::heading())
+            .with_color(color(5));
+        heading.set_bounds(Rect::new(
+            13.0,
+            title_y,
+            (action_rect.x - 25.0).max(0.0),
+            14.0,
+        ));
+        tree.add(None, Box::new(heading)).unwrap();
+        let mut subtitle = StatusLabel::new(HERO_COPY, hero_description)
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(6));
+        subtitle.set_bounds(Rect::new(
+            13.0,
+            title_y + 13.0,
+            (action_rect.x - 25.0).max(0.0),
+            9.0,
+        ));
+        tree.add(None, Box::new(subtitle)).unwrap();
+
+        let mut primary = Button::new(HERO_ACTION, primary_action)
+            .with_style(ButtonStyle::Primary)
+            .with_primary_fill_color(color(20))
+            .with_primary_text_color(color(14));
+        primary = primary.with_primary_border_color(color(21));
+        primary.set_bounds(action_rect);
+        tree.add(None, Box::new(primary)).unwrap();
+
+        let mut quick = StatusLabel::new(QUICK, "QUICK ACCESS")
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(22));
+        quick.set_bounds(rect(2));
+        tree.add(None, Box::new(quick)).unwrap();
+
+        let mut actions = vec![(HERO_ACTION, 1)];
+        let mut seen_actions = HashMap::new();
+        for (index, action) in quick_actions.into_iter().take(4).enumerate() {
+            let id = ComponentId(110 + index as u64);
+            let mut card = ActionCard::new(id, action.icon, action.title, action.description);
+            card.set_disabled(!action.enabled);
+            card.set_bounds(rect(3 + index));
+            tree.add(None, Box::new(card)).unwrap();
+            actions.push((id, action.id));
+            seen_actions.insert(id, 0);
+        }
+
+        let session_heading_bounds = rect(8);
+        if session_heading_bounds.width > 0.0 && session_heading_bounds.height > 0.0 {
+            let mut session_heading = StatusLabel::new(SESSION_HEADING, "SESSION")
+                .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+                .with_color(color(6));
+            session_heading.set_bounds(session_heading_bounds);
+            tree.add(None, Box::new(session_heading)).unwrap();
+        }
+        let session_divider_bounds = rect(9);
+        if session_divider_bounds.width > 0.0 && session_divider_bounds.height > 0.0 {
+            let mut divider = Divider::horizontal(SESSION_DIVIDER).with_color(color(15));
+            divider.set_bounds(session_divider_bounds);
+            tree.add(None, Box::new(divider)).unwrap();
+        }
+        let session_values = [
+            Some(("Minecraft", runtime_label)),
+            Some((
+                "Modules",
+                format!("{enabled_modules} of {module_total} enabled"),
+            )),
+            Some(("Maple account", account)),
+            (unread >= 0).then(|| ("Conversations", format!("{unread} unread"))),
+        ];
+        for (index, row) in session_values.into_iter().enumerate() {
+            if let Some((label, value)) = row {
+                let bounds = rect(10 + index);
+                if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                    continue;
+                }
+                let id = ComponentId(121 + index as u64);
+                let mut info = InfoRow::new(id, label, value);
+                info.set_bounds(bounds);
+                tree.add(None, Box::new(info)).unwrap();
+            }
+        }
+
+        let mut featured_heading = StatusLabel::new(FEATURED_HEADING, "FEATURED SERVERS")
+            .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
+            .with_color(color(22));
+        featured_heading.set_bounds(rect(14));
+        if rect(14).width > 0.0 && rect(14).height > 0.0 {
+            tree.add(None, Box::new(featured_heading)).unwrap();
+        }
+        for (index, (name, detail)) in featured.into_iter().take(2).enumerate() {
+            let bounds = rect(15 + index);
+            if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                continue;
+            }
+            let id = ComponentId(115 + index as u64);
+            let mut card = ActionCard::new(id, 22, name, detail);
+            card.set_bounds(bounds);
+            tree.add(None, Box::new(card)).unwrap();
+            actions.push((id, 6 + index as i32));
+            seen_actions.insert(id, 0);
+        }
+
+        let mut dialog = Dialog::new(ComponentId(199), "Maple", "");
+        dialog.set_bounds(Rect::new(0.0, 0.0, width, height));
+        let mut toasts = ToastCenter::new(ComponentId(90));
+        toasts.set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
+        Self {
+            tree,
+            commands: CommandBuffer::new(),
+            dialog,
+            seen_dialog_activation: 0,
+            actions,
+            seen_actions,
+            pending_actions: VecDeque::new(),
+            dialog_scope: false,
+            toasts,
+            hud_editor: None,
+            dashboard_theme: Some(theme),
+        }
+    }
+
+    fn dashboard_legacy(
+        width: f32,
+        height: f32,
+        scale: f32,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+        data: DashboardData,
+    ) -> Self {
+        let DashboardData {
+            in_world,
+            hero_title,
+            hero_description,
+            primary_action,
+            runtime_label,
+            account,
+            enabled_modules,
+            module_total,
+            unread,
+            quick_actions,
+            featured,
+            geometry: _,
+            palette: _,
         } = data;
         const ROOT: ComponentId = ComponentId(100);
         const HERO: ComponentId = ComponentId(101);
@@ -2429,21 +2896,11 @@ impl Session {
         if let Some(text_measurer) = text_measurer {
             tree.set_text_measurer(text_measurer);
         }
-        tree.set_theme(Theme::maple_graphite());
+        tree.set_theme(Theme::default());
         tree.add(None, Box::new(Container::new(ROOT))).unwrap();
         tree.set_container_layout(ROOT, ContainerLayout::column(8.0));
-        tree.add(
-            Some(ROOT),
-            Box::new(Panel::new(
-                HERO,
-                if in_world {
-                    "HUD EDITOR"
-                } else {
-                    "MULTIPLAYER"
-                },
-            )),
-        )
-        .unwrap();
+        tree.add(Some(ROOT), Box::new(Panel::new(HERO, hero_title)))
+            .unwrap();
         tree.set_layout_item(HERO, LayoutItem::fixed(width, hero_height));
         tree.set_container_layout(
             HERO,
@@ -2458,14 +2915,7 @@ impl Session {
         );
         tree.add(
             Some(HERO),
-            Box::new(StatusLabel::new(
-                HERO_COPY,
-                if in_world {
-                    "Arrange your on-screen widgets."
-                } else {
-                    "Explore your saved and featured servers."
-                },
-            )),
+            Box::new(StatusLabel::new(HERO_COPY, hero_description)),
         )
         .unwrap();
         tree.set_layout_item(
@@ -2478,14 +2928,7 @@ impl Session {
         );
         tree.add(
             Some(HERO),
-            Box::new(Button::new(
-                HERO_ACTION,
-                if in_world {
-                    "Edit HUD"
-                } else {
-                    "Browse servers"
-                },
-            )),
+            Box::new(Button::new(HERO_ACTION, primary_action)),
         )
         .unwrap();
         tree.set_layout_item(HERO_ACTION, LayoutItem::fixed(104.0, 28.0));
@@ -2544,12 +2987,6 @@ impl Session {
                 bottom: 8.0,
             }),
         );
-        let labels = [
-            ("Settings", "Modules & keys", 8_u32, 2_i32),
-            ("Wardrobe", "Manage cosmetics", 2, 3),
-            ("Friends", "Friends and chat", 7, 4),
-            ("Edit HUD", "Arrange widgets", 27, 5),
-        ];
         let mut actions = vec![(HERO_ACTION, 1)];
         let mut seen_actions = HashMap::new();
         for row in 0..row_count {
@@ -2568,13 +3005,25 @@ impl Session {
             let items_per_row = if two_columns { 2 } else { 1 };
             for column in 0..items_per_row {
                 let index = row * items_per_row + column;
-                let (title, description, icon, action) = labels[index];
+                let Some(action) = quick_actions.get(index) else {
+                    continue;
+                };
                 let id = ComponentId(110 + index as u64);
                 tree.add(
                     Some(row_id),
-                    Box::new(ActionCard::new(id, icon, title, description)),
+                    Box::new(ActionCard::new(
+                        id,
+                        action.icon,
+                        action.title.clone(),
+                        action.description.clone(),
+                    )),
                 )
                 .unwrap();
+                if !action.enabled {
+                    tree.component_mut::<ActionCard>(id)
+                        .unwrap()
+                        .set_disabled(true);
+                }
                 tree.set_layout_item(
                     id,
                     LayoutItem {
@@ -2583,7 +3032,7 @@ impl Session {
                         ..LayoutItem::default()
                     },
                 );
-                actions.push((id, action));
+                actions.push((id, action.id));
                 seen_actions.insert(id, 0);
             }
         }
@@ -2657,7 +3106,7 @@ impl Session {
                     .clipped(true),
             );
             let mut rows = vec![
-                ("Minecraft", "1.21.11 · Fabric".to_owned()),
+                ("Minecraft", runtime_label),
                 (
                     "Modules",
                     format!("{enabled_modules} of {module_total} enabled"),
@@ -2697,6 +3146,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            dashboard_theme: None,
         }
     }
 
@@ -2753,15 +3203,17 @@ impl Session {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
-        let theme = if self
-            .tree
-            .component::<Dropdown>(DROPDOWN)
-            .is_some_and(|dropdown| dropdown.selected_index() == 1)
-        {
-            Theme::forest()
-        } else {
-            Theme::maple_graphite()
-        };
+        let theme = self.dashboard_theme.unwrap_or_else(|| {
+            match self
+                .tree
+                .component::<Dropdown>(DROPDOWN)
+                .map_or(0, Dropdown::selected_index)
+            {
+                1 => Theme::maple_dark(),
+                2 => Theme::forest(),
+                _ => Theme::maple_light(),
+            }
+        });
         self.tree.set_theme(theme);
         let activations = self
             .tree
@@ -3120,6 +3572,14 @@ fn with_session<R>(id: jlong, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeApiVersion(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    4
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreate(
     env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -3156,21 +3616,87 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     height: jint,
     scale: jfloat,
     in_world: jboolean,
+    hero_title: JString<'_>,
+    hero_description: JString<'_>,
+    primary_action: JString<'_>,
+    runtime_label: JString<'_>,
     account: JString<'_>,
     enabled_modules: jint,
     module_total: jint,
     unread: jint,
     featured: JObjectArray<'_>,
+    action_rows: JObjectArray<'_>,
+    action_ids: JIntArray<'_>,
+    action_icons: JIntArray<'_>,
+    action_enabled: JIntArray<'_>,
+    geometry: JFloatArray<'_>,
+    palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         let vm = env.get_java_vm().ok()?;
         let callback = env.new_global_ref(text_measurer).ok()?;
+        let hero_title: String = env.get_string(&hero_title).ok()?.into();
+        let hero_description: String = env.get_string(&hero_description).ok()?.into();
+        let primary_action: String = env.get_string(&primary_action).ok()?.into();
+        let runtime_label: String = env.get_string(&runtime_label).ok()?.into();
         let account: String = env.get_string(&account).ok()?.into();
         let values = java_strings(&mut env, &featured);
         let featured = values
             .chunks_exact(2)
             .map(|row| (row[0].clone(), row[1].clone()))
+            .collect();
+        let action_text = java_strings(&mut env, &action_rows);
+        let action_count = env.get_array_length(&action_ids).ok()? as usize;
+        let icon_count = env.get_array_length(&action_icons).ok()? as usize;
+        let enabled_count = env.get_array_length(&action_enabled).ok()? as usize;
+        let geometry_len = env.get_array_length(&geometry).ok()? as usize;
+        let palette_len = env.get_array_length(&palette).ok()? as usize;
+        if action_text.len() != 8
+            || action_count != 4
+            || icon_count != 4
+            || enabled_count != 4
+            || geometry_len != 72
+            || palette_len != PALETTE_LEN
+        {
+            return None;
+        }
+        let mut action_id_values = vec![0_i32; action_count];
+        let mut action_icon_values = vec![0_i32; icon_count];
+        let mut action_enabled_values = vec![0_i32; enabled_count];
+        let mut geometry_values = vec![0.0_f32; geometry_len];
+        let mut palette_values = vec![0_i32; palette_len];
+        env.get_int_array_region(&action_ids, 0, &mut action_id_values)
+            .ok()?;
+        env.get_int_array_region(&action_icons, 0, &mut action_icon_values)
+            .ok()?;
+        env.get_int_array_region(&action_enabled, 0, &mut action_enabled_values)
+            .ok()?;
+        env.get_float_array_region(&geometry, 0, &mut geometry_values)
+            .ok()?;
+        env.get_int_array_region(&palette, 0, &mut palette_values)
+            .ok()?;
+        if geometry_values
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 8192.0)
+        {
+            return None;
+        }
+        if action_id_values.iter().any(|value| *value <= 0)
+            || action_icon_values
+                .iter()
+                .any(|value| !(0..64).contains(value))
+        {
+            return None;
+        }
+        let quick_actions = (0..4)
+            .map(|index| DashboardAction {
+                id: action_id_values[index],
+                icon: action_icon_values[index] as u32,
+                title: action_text[index * 2].clone(),
+                description: action_text[index * 2 + 1].clone(),
+                enabled: action_enabled_values[index] != 0,
+            })
             .collect();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         sessions().lock().ok()?.insert(
@@ -3182,11 +3708,18 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 DashboardData {
                     in_world: in_world == JNI_TRUE,
+                    hero_title,
+                    hero_description,
+                    primary_action,
+                    runtime_label,
                     account,
                     enabled_modules: enabled_modules.max(0) as u32,
                     module_total: module_total.max(0) as u32,
                     unread,
+                    quick_actions,
                     featured,
+                    geometry: geometry_values,
+                    palette: palette_values,
                 },
             ),
         );
@@ -3209,6 +3742,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     geometry: JFloatArray<'_>,
     states: JIntArray<'_>,
     selected: jint,
+    palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
@@ -3218,10 +3752,12 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         let labels = java_strings(&mut env, &widget_labels);
         let geometry_len = env.get_array_length(&geometry).ok()? as usize;
         let state_len = env.get_array_length(&states).ok()? as usize;
+        let palette_len = env.get_array_length(&palette).ok()? as usize;
         if ids.len() != labels.len()
             || ids.len() > 2048
             || geometry_len != ids.len() * 4
             || state_len != ids.len()
+            || palette_len != PALETTE_LEN
         {
             return None;
         }
@@ -3230,6 +3766,9 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         env.get_float_array_region(&geometry, 0, &mut geometry_values)
             .ok()?;
         env.get_int_array_region(&states, 0, &mut state_values)
+            .ok()?;
+        let mut palette_values = [0_i32; PALETTE_LEN];
+        env.get_int_array_region(&palette, 0, &mut palette_values)
             .ok()?;
         let items = ids
             .into_iter()
@@ -3249,7 +3788,6 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                     enabled: state_values[index] & 1 != 0,
                     removed: state_values[index] & 2 != 0,
                     locked: state_values[index] & 4 != 0,
-                    resizable: state_values[index] & 8 != 0,
                 }
             })
             .collect();
@@ -3260,6 +3798,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 width as f32,
                 height as f32,
                 scale,
+                theme_from_palette(&palette_values),
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 items,
                 (selected >= 0).then_some(selected as usize),
@@ -3758,11 +4297,45 @@ mod tests {
     use super::*;
     use maple_ui_components::TextField;
 
+    fn dashboard_actions() -> Vec<DashboardAction> {
+        vec![
+            DashboardAction {
+                id: 2,
+                icon: 8,
+                title: "Settings".into(),
+                description: "Modules & keys".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 3,
+                icon: 2,
+                title: "Wardrobe".into(),
+                description: "Manage cosmetics".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 4,
+                icon: 7,
+                title: "Friends".into(),
+                description: "Friends and chat".into(),
+                enabled: true,
+            },
+            DashboardAction {
+                id: 5,
+                icon: 27,
+                title: "Edit HUD".into(),
+                description: "Arrange widgets".into(),
+                enabled: true,
+            },
+        ]
+    }
+
     fn hud_session() -> Session {
         Session::hud_editor(
             640.0,
             360.0,
             2.0,
+            Theme::maple_graphite(),
             None,
             vec![HudEditorItem {
                 id: "fps".into(),
@@ -3771,10 +4344,71 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
-                resizable: false,
             }],
             Some(0),
         )
+    }
+
+    #[test]
+    fn production_hud_toolbar_prefers_bottom_when_edges_are_equally_clear() {
+        let session = hud_session();
+        let editor = session.hud_editor.as_ref().unwrap();
+        let toolbar = editor
+            .tree
+            .component::<Panel>(HUD_TOOLBAR_PANEL)
+            .unwrap()
+            .bounds();
+        assert_eq!(toolbar, Rect::new(174.0, 320.0, 292.0, 32.0));
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_SETTINGS)
+                .unwrap()
+                .bounds(),
+            Rect::new(201.0, 325.0, 80.0, 22.0)
+        );
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_DONE)
+                .unwrap()
+                .bounds(),
+            Rect::new(403.0, 325.0, 42.0, 22.0)
+        );
+    }
+
+    #[test]
+    fn compact_hud_dock_uses_minecraft_dimensions_at_small_gui_sizes() {
+        let mut session = hud_session();
+        let editor = session.hud_editor.as_mut().unwrap();
+        editor.layout(284.0, 160.0);
+        let dock = editor
+            .tree
+            .component::<Panel>(HUD_TOOLBAR_PANEL)
+            .unwrap()
+            .bounds();
+        assert_eq!(dock, Rect::new(21.0, 120.0, 242.0, 32.0));
+        assert_eq!(
+            editor
+                .tree
+                .component::<Button>(HUD_TOOLBAR_SETTINGS)
+                .unwrap()
+                .bounds(),
+            Rect::new(48.0, 125.0, 66.0, 22.0)
+        );
+    }
+
+    #[test]
+    fn hud_selection_toolbar_matches_fallback_placement_and_avoids_neighbor_widgets() {
+        let toolbar = hud_toolbar_bounds(
+            Rect::new(8.0, 8.0, 56.0, 16.0),
+            69.0,
+            19.0,
+            480.0,
+            270.0,
+            &[Rect::new(8.0, 28.0, 110.0, 16.0)],
+        );
+        assert_eq!(toolbar, Rect::new(70.0, 6.5, 69.0, 19.0));
     }
 
     fn click(session: &mut Session, bounds: Rect) {
@@ -4222,6 +4856,7 @@ mod tests {
             640.0,
             360.0,
             2.0,
+            Theme::maple_graphite(),
             None,
             vec![HudEditorItem {
                 id: "fps".into(),
@@ -4230,7 +4865,6 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
-                resizable: false,
             }],
             None,
         );
@@ -4251,6 +4885,40 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(list.width > 100.0 && list.height > 36.0, "{list:?}");
+    }
+
+    #[test]
+    fn production_hud_editor_keeps_the_host_theme_through_layout_and_render() {
+        let theme = Theme::forest();
+        let mut session = Session::hud_editor(
+            640.0,
+            360.0,
+            2.0,
+            theme,
+            None,
+            vec![HudEditorItem {
+                id: "fps".into(),
+                label: "FPS".into(),
+                bounds: Rect::new(80.0, 90.0, 54.0, 18.0),
+                enabled: true,
+                removed: false,
+                locked: false,
+            }],
+            Some(0),
+        );
+
+        let _ = session.render(8.0, 8.0);
+        let colors = session
+            .hud_editor
+            .as_ref()
+            .unwrap()
+            .tree
+            .context()
+            .theme()
+            .colors;
+        assert_eq!(colors.primary, theme.colors.primary);
+        assert_eq!(colors.surface, theme.colors.surface);
+        assert_eq!(colors.text, theme.colors.text);
     }
     #[test]
     fn showcase_contains_reusable_controls_and_resizes() {
@@ -4361,6 +5029,7 @@ mod tests {
             .bounds();
         assert!(session.mouse(dropdown.x + 4.0, dropdown.y + 4.0, 0, true));
         // Arrow navigation exercises the popup state without assuming it opens above or below.
+        assert!(session.key(264, true, false));
         assert!(session.key(264, true, false));
         assert_eq!(
             session
@@ -4584,11 +5253,64 @@ mod tests {
             None,
             DashboardData {
                 in_world: false,
+                hero_title: "Multiplayer".into(),
+                hero_description: "Explore your saved and featured servers.".into(),
+                primary_action: "Browse servers".into(),
+                runtime_label: "1.8.9 · Legacy Fabric".into(),
                 account: "A Maple player".into(),
                 enabled_modules: 7,
                 module_total: 12,
                 unread: 2,
+                quick_actions: dashboard_actions(),
                 featured: vec![("Featured world".into(), "Survival".into())],
+                geometry: {
+                    let rects = [
+                        [0.0, 0.0, 430.0, 64.0],
+                        [302.0, 18.0, 116.0, 28.0],
+                        [0.0, 69.0, 430.0, 10.0],
+                        [0.0, 83.0, 212.0, 48.0],
+                        [218.0, 83.0, 212.0, 48.0],
+                        [0.0, 137.0, 212.0, 48.0],
+                        [218.0, 137.0, 212.0, 48.0],
+                        [438.0, 72.0, 182.0, 168.0],
+                        [450.0, 84.0, 158.0, 9.0],
+                        [450.0, 99.0, 158.0, 1.0],
+                        [450.0, 108.0, 158.0, 30.0],
+                        [450.0, 142.0, 158.0, 30.0],
+                        [450.0, 176.0, 158.0, 30.0],
+                        [450.0, 210.0, 158.0, 26.0],
+                        [0.0, 193.0, 430.0, 10.0],
+                        [0.0, 207.0, 430.0, 28.0],
+                        [0.0, 239.0, 0.0, 0.0],
+                        [1.0, 10.0, 3.0, 44.0],
+                    ];
+                    rects.into_iter().flatten().collect()
+                },
+                palette: vec![
+                    0xFF191C21u32 as i32,
+                    0xFF262A31u32 as i32,
+                    0xFF30353Du32 as i32,
+                    0x24464F58,
+                    0x528EA0B2,
+                    0xFFF3F1E9u32 as i32,
+                    0xFFB5B8BEu32 as i32,
+                    0xFFE25303u32 as i32,
+                    0xFFFF9A57u32 as i32,
+                    0xFFB94000u32 as i32,
+                    0xFF4B3327u32 as i32,
+                    0xFFEF5350u32 as i32,
+                    0xFF2D1619u32 as i32,
+                    0xFF25292Fu32 as i32,
+                    0xFF171717u32 as i32,
+                    0x1EFFFFFF,
+                    0xFF25292Fu32 as i32,
+                    0xFF25292Fu32 as i32,
+                    0xFF30343Bu32 as i32,
+                    0xFF78A487u32 as i32,
+                    0xF5E25303u32 as i32,
+                    0x38FFFFFFu32 as i32,
+                    0xFFA5A09Bu32 as i32,
+                ],
             },
         );
         assert!(session.tree.component::<Panel>(ComponentId(101)).is_some());
@@ -4600,7 +5322,12 @@ mod tests {
             .tree
             .component::<InfoRow>(ComponentId(121))
             .is_some());
-        assert!(session.render(0.0, 0.0).len() > 100);
+        let frame = session.render(0.0, 0.0);
+        assert!(frame.len() > 100);
+        let runtime_label = "1.8.9 · Legacy Fabric".as_bytes();
+        assert!(frame
+            .windows(runtime_label.len())
+            .any(|window| window == runtime_label));
 
         let hero = session
             .tree
@@ -4624,5 +5351,51 @@ mod tests {
         assert!(session.mouse(point.x, point.y, 0, true));
         assert!(session.mouse(point.x, point.y, 0, false));
         assert_eq!(session.poll_action(), 2);
+    }
+
+    #[test]
+    fn dashboard_omits_hidden_session_heading_and_divider_on_compact_viewports() {
+        let session = Session::dashboard(
+            284.0,
+            160.0,
+            3.0,
+            None,
+            DashboardData {
+                in_world: false,
+                hero_title: "Multiplayer".into(),
+                hero_description: "Saved and featured servers.".into(),
+                primary_action: "Browse servers".into(),
+                runtime_label: "1.21.11 · Fabric".into(),
+                account: "Player".into(),
+                enabled_modules: 1,
+                module_total: 1,
+                unread: 0,
+                quick_actions: dashboard_actions(),
+                featured: Vec::new(),
+                geometry: vec![0.0; 72],
+                palette: vec![0; 23],
+            },
+        );
+
+        assert!(session
+            .tree
+            .component::<StatusLabel>(ComponentId(125))
+            .is_none());
+        assert!(session
+            .tree
+            .component::<Divider>(ComponentId(126))
+            .is_none());
+    }
+
+    #[test]
+    fn hud_editor_follows_the_host_palette() {
+        let palette: Vec<i32> = (0..PALETTE_LEN as i32)
+            .map(|index| 0x7F00_0000 | index)
+            .collect();
+        let theme = theme_from_palette(&palette);
+        let session = Session::hud_editor(640.0, 360.0, 2.0, theme, None, Vec::new(), None);
+        let editor = session.hud_editor.as_ref().unwrap();
+        assert_eq!(editor.tree.context().theme().colors.surface.0, 0x7F00_0001);
+        assert_eq!(editor.tree.context().theme().colors.text.0, 0x7F00_0005);
     }
 }

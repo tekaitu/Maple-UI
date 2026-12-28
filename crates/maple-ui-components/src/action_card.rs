@@ -1,8 +1,8 @@
 use std::any::Any;
 
 use maple_ui_core::{
-    Color, Component, ComponentId, Easing, Painter, Rect, Size, TextStyle, Transition, UiContext,
-    UiEvent,
+    Color, Component, ComponentId, Easing, FontWeight, Painter, Rect, Size, TextStyle, Transition,
+    UiContext, UiEvent,
 };
 
 /// Compact icon-and-copy navigation card with button-style keyboard and pointer activation.
@@ -139,19 +139,21 @@ impl Component for ActionCard {
             blend(
                 theme.colors.raised,
                 theme.colors.primary_pressed,
-                press * 0.3,
+                press * 0.12,
             )
+        } else if self.hovered || self.focused {
+            theme.colors.raised
         } else {
-            blend(theme.colors.surface, theme.colors.raised, hover * 0.8)
+            theme.colors.surface
         };
         let border = if self.disabled {
             theme.colors.border
         } else if focus > 0.0 {
             theme.colors.border_focus
         } else if hover > 0.0 {
-            theme.colors.primary
-        } else {
             theme.colors.border
+        } else {
+            Color::TRANSPARENT
         };
         if !self.disabled && hover > 0.01 {
             let shadow_alpha =
@@ -164,16 +166,16 @@ impl Component for ActionCard {
             );
         }
         painter.rounded_rect(self.bounds, theme.corner_radius(1), fill, border);
-        let icon_size = (self.bounds.height - 18.0).clamp(16.0, 28.0);
-        let icon_x = self.bounds.x + 9.0;
+        let icon_size = (self.bounds.height - 12.0).clamp(1.0, 28.0);
+        let icon_x = self.bounds.x + 8.0;
         let icon_y = self.bounds.y + (self.bounds.height - icon_size) / 2.0;
         painter.rounded_rect(
             Rect::new(icon_x, icon_y, icon_size, icon_size),
-            theme.corner_radius(0),
-            blend(theme.colors.raised, theme.colors.primary, hover * 0.24),
+            theme.corner_radius(1),
+            theme.colors.background,
             Color::TRANSPARENT,
         );
-        let glyph_size = (icon_size - 10.0).max(8.0);
+        let glyph_size = (icon_size - 6.0).clamp(8.0, 15.0);
         painter.icon(
             self.icon,
             Rect::new(
@@ -184,15 +186,15 @@ impl Component for ActionCard {
             ),
             if self.disabled {
                 theme.colors.muted
-            } else if hover > 0.1 {
+            } else if self.hovered || self.focused {
                 theme.colors.primary_hover
             } else {
                 theme.colors.muted
             },
         );
-        let text_x = icon_x + icon_size + 9.0;
-        let available = (self.bounds.x + self.bounds.width - text_x - 8.0).max(8.0);
-        let text_height = 21.0;
+        let text_x = icon_x + icon_size + 8.0;
+        let available = (self.bounds.x + self.bounds.width - text_x - 10.0).max(8.0);
+        let text_height = 23.0;
         let title_y = self.bounds.y + (self.bounds.height - text_height) / 2.0;
         let clip = Rect::new(text_x, title_y - 1.0, available, text_height + 2.0);
         painter.push_clip(clip);
@@ -200,17 +202,21 @@ impl Component for ActionCard {
             &self.title,
             text_x,
             title_y,
-            TextStyle::body().with_color(if self.disabled {
-                theme.colors.muted
-            } else {
-                theme.colors.text
-            }),
+            TextStyle::body()
+                .with_weight(FontWeight::Medium)
+                .with_color(if self.disabled {
+                    theme.colors.muted
+                } else {
+                    theme.colors.text
+                }),
         );
         painter.styled_text(
             &self.description,
             text_x,
             title_y + 12.0,
-            TextStyle::small().with_color(theme.colors.muted),
+            TextStyle::small()
+                .with_weight(FontWeight::Medium)
+                .with_color(theme.colors.muted),
         );
         painter.pop_clip();
     }
