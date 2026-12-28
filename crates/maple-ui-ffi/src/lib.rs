@@ -275,6 +275,8 @@ const HUD_LOOK_UNDO: ComponentId = ComponentId(338);
 const HUD_TOOLBAR_PANEL: ComponentId = ComponentId(340);
 const HUD_LIST_PANEL: ComponentId = ComponentId(341);
 const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
+/// Height of the title row of the two panels above.
+const HUD_POPUP_HEADER: f32 = 28.0;
 const HUD_SETTINGS_LIST: ComponentId = ComponentId(343);
 const HUD_SETTINGS_CONTROL: ComponentId = ComponentId(344);
 const HUD_CONTEXT_MENU: ComponentId = ComponentId(345);
@@ -480,12 +482,12 @@ impl HudEditorState {
         self.add(Panel::new(HUD_ACTION_PANEL, "").with_shadow_spread(6.0));
         self.add(
             Panel::new(HUD_LIST_PANEL, "WIDGETS")
-                .with_title_y(7.0)
+                .with_header(10.0, HUD_POPUP_HEADER)
                 .with_backdrop_blur(4.0),
         );
         self.add(
             Panel::new(HUD_SETTINGS_PANEL, "WIDGET SETTINGS")
-                .with_title_y(7.0)
+                .with_header(10.0, HUD_POPUP_HEADER)
                 .with_backdrop_blur(4.0),
         );
         if self.features & HUD_FEATURE_SETTINGS != 0 {
@@ -932,7 +934,12 @@ impl HudEditorState {
                     } else {
                         HUD_LOOK
                     },
-                    Rect::new(popup_x + popup_w - 82.0, popup_y + 2.0, 72.0, 17.0),
+                    Rect::new(
+                        popup_x + popup_w - 82.0,
+                        popup_y + (HUD_POPUP_HEADER - 18.0) * 0.5,
+                        72.0,
+                        18.0,
+                    ),
                 );
             }
             self.position_setting_control(popup_x, popup_y, popup_w, popup_h);
