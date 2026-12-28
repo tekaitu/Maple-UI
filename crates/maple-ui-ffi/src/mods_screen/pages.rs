@@ -62,8 +62,12 @@ pub(super) struct Bindings {
 
 impl ModsScreen {
     /// Fills a page: -3 takes the active profile, a message, and the names; -4 takes name, warning, key and state of each binding,
-    /// where the state is `bound`, `listening` or empty.
+    /// where the state is `bound`, `listening` or empty; -5 takes the waypoints.
     pub fn set_page_state(&mut self, page: i32, values: Vec<String>) {
+        if page == -5 {
+            self.set_waypoints(values);
+            return;
+        }
         let mut values = values.into_iter();
         let open = match page {
             -3 => {
@@ -221,7 +225,7 @@ impl ModsScreen {
         );
     }
 
-    fn build_list(&mut self) {
+    pub(super) fn build_list(&mut self) {
         self.add_container(
             CONTENT,
             OPTIONS,
@@ -230,7 +234,7 @@ impl ModsScreen {
         );
     }
 
-    fn add_row(&mut self, index: usize, row: SettingRow) {
+    pub(super) fn add_row(&mut self, index: usize, row: SettingRow) {
         self.add(OPTIONS, row, LayoutItem::default());
         self.tree.set_container_layout(
             part(index, 0),
@@ -249,6 +253,7 @@ impl ModsScreen {
         let text = match self.page {
             Page::Profiles if !self.profiles.status.is_empty() => self.profiles.status.clone(),
             Page::Profiles => "Key binds are not part of a profile".into(),
+            Page::Waypoints => self.waypoints_summary(),
             _ if self.bindings.rows.iter().any(|row| row.listening) => {
                 "Press a key. Escape cancels, Backspace removes the key".into()
             }

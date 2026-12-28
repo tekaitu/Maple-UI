@@ -23,7 +23,9 @@ use maple_ui_core::{
 use maple_ui_render::CommandBuffer;
 
 mod pages;
+mod waypoints;
 use pages::{Bindings, Profiles, NAME};
+use waypoints::{WaypointForm, Waypoints, ICON_PIN, PLACE_FIELD, TITLE_FIELD};
 
 use crate::{map_key, parse_maple_color, quantize, HudSetting};
 
@@ -125,6 +127,7 @@ enum Page {
     Mod(usize),
     Appearance,
     Profiles,
+    Waypoints,
     Keys,
 }
 
@@ -134,8 +137,9 @@ impl Page {
         match self {
             Self::Mods | Self::Mod(_) => 0,
             Self::Profiles => 1,
-            Self::Keys => 2,
-            Self::Appearance => 3,
+            Self::Waypoints => 2,
+            Self::Keys => 3,
+            Self::Appearance => 4,
         }
     }
 }
@@ -171,6 +175,10 @@ pub(crate) struct ModsScreen {
     bindings: Bindings,
     /// The name being typed for a new profile.
     new_profile: String,
+    waypoints: Waypoints,
+    waypoint_form: WaypointForm,
+    /// The form was sent and the host has not answered yet.
+    waypoint_sent: bool,
 }
 
 impl ModsScreen {
@@ -209,6 +217,9 @@ impl ModsScreen {
             profiles: Profiles::default(),
             bindings: Bindings::default(),
             new_profile: String::new(),
+            waypoints: Waypoints::default(),
+            waypoint_form: WaypointForm::default(),
+            waypoint_sent: false,
         };
         screen.rebuild();
         screen
@@ -263,6 +274,7 @@ impl ModsScreen {
             Err(_) if page == -2 => Page::Appearance,
             Err(_) if page == -3 => Page::Profiles,
             Err(_) if page == -4 => Page::Keys,
+            Err(_) if page == -5 => Page::Waypoints,
             _ => Page::Mods,
         });
     }
@@ -361,6 +373,7 @@ impl ModsScreen {
             Page::Appearance => self.build_appearance(),
             Page::Profiles => self.build_profiles(compact),
             Page::Keys => self.build_keys(),
+            Page::Waypoints => self.build_waypoints(),
         }
         self.tree.layout();
         self.refresh();
@@ -408,6 +421,7 @@ impl ModsScreen {
             [
                 NavigationItem::new("Mods").with_icon(ICON_SETTINGS),
                 NavigationItem::new("Profiles").with_icon(ICON_LIST),
+                NavigationItem::new("Waypoints").with_icon(ICON_PIN),
                 NavigationItem::new("Key binds").with_icon(ICON_KEY),
                 NavigationItem::new("Appearance").with_icon(ICON_APPEARANCE),
             ],
@@ -754,7 +768,7 @@ impl ModsScreen {
             Page::Appearance => {
                 self.set_subtitle("Colors, font and background of every Maple screen".into());
             }
-            Page::Profiles | Page::Keys => self.show_page_summary(),
+            Page::Profiles | Page::Keys | Page::Waypoints => self.show_page_summary(),
         }
         self.show_values();
     }
@@ -965,12 +979,13 @@ impl ModsScreen {
             Page::Appearance => "page\tappearance".into(),
             Page::Profiles => "page\tprofiles".into(),
             Page::Keys => "page\tkeys".into(),
+            Page::Waypoints => "page\twaypoints".into(),
             Page::Mod(index) => format!("open\t{index}"),
         });
         self.tree.focus_component(match page {
             Page::Mods => GRID,
             Page::Mod(_) => BACK,
-            Page::Appearance | Page::Profiles | Page::Keys => NAVIGATION,
+            Page::Appearance | Page::Profiles | Page::Keys | Page::Waypoints => NAVIGATION,
         });
     }
 
@@ -1023,7 +1038,8 @@ impl ModsScreen {
             self.open(match index {
                 0 => Page::Mods,
                 1 => Page::Profiles,
-                2 => Page::Keys,
+                2 => Page::Waypoints,
+                3 => Page::Keys,
                 _ => Page::Appearance,
             });
             return;
@@ -1033,6 +1049,7 @@ impl ModsScreen {
             Page::Mod(index) => self.after_mod_input(index),
             Page::Profiles => self.after_profiles_input(),
             Page::Keys => self.after_keys_input(),
+            Page::Waypoints => self.after_waypoints_input(),
             Page::Appearance => {}
         }
         if self.page != Page::Mods {
@@ -1267,6 +1284,16 @@ impl ModsScreen {
         }
         if pressed && mapped == Key::Enter && self.tree.context().focused() == Some(NAME) {
             self.create_profile();
+            return true;
+        }
+        if pressed
+            && mapped == Key::Enter
+            && matches!(
+                self.tree.context().focused(),
+                Some(TITLE_FIELD | PLACE_FIELD)
+            )
+        {
+            self.submit_waypoint();
             return true;
         }
         let event = if pressed && (modifiers.control || modifiers.meta) && mapped != Key::Cut {
@@ -1702,12 +1729,19 @@ mod tests {
             let mut screen = screen_of(width, height);
             screen.set_page_state(-3, strings(&["Solo", "", "Solo", "Bed Wars"]));
             screen.set_page_state(-4, strings(&["Zoom", "", "C", "bound"]));
+            screen.set_page_state(
+                -5,
+                strings(&[
+                    "", "world", "0", "Base", "1 2 3", "Base", "1 2 3", "#E25303", "shown",
+                ]),
+            );
             for page in [
                 Page::Mods,
                 Page::Mod(0),
                 Page::Appearance,
                 Page::Profiles,
                 Page::Keys,
+                Page::Waypoints,
             ] {
                 screen.open(page);
                 if matches!(page, Page::Mod(_) | Page::Appearance) {
@@ -1738,6 +1772,10 @@ mod tests {
                     pages::CREATE,
                     pages::IMPORT,
                     pages::RESET_KEYS,
+                    waypoints::TITLE_FIELD,
+                    waypoints::PLACE_FIELD,
+                    waypoints::SUBMIT,
+                    waypoints::CANCEL,
                     pages::part(0, 1),
                     pages::part(0, 4),
                 ] {
@@ -1800,6 +1838,66 @@ mod tests {
         }
         click_id(&mut screen, DIALOG);
         assert_eq!(events(&mut screen), ["profile\tdelete\t1"]);
+    }
+
+    #[test]
+    fn waypoints_are_added_changed_and_deleted() {
+        let mut screen = screen();
+        screen.open_page(-5);
+        assert_eq!(events(&mut screen), ["page\twaypoints"]);
+        assert!(screen.bounds(waypoints::SUBMIT.0).is_none(), "no world");
+        screen.set_page_state(-5, strings(&["", "world", "", "", ""]));
+        click_id(&mut screen, waypoints::TITLE_FIELD);
+        screen.text("Base".into());
+        click_id(&mut screen, waypoints::PLACE_FIELD);
+        screen.text("1 2".into());
+        assert!(press(&mut screen, 257));
+        assert_eq!(events(&mut screen), ["waypoint\tadd\tBase\t1 2"]);
+        // The host could not read the position, so it is still there to be corrected.
+        screen.set_page_state(-5, strings(&["Three numbers", "world", "", "", ""]));
+        assert_eq!(screen.waypoint_form.place, "1 2");
+        screen.text(" 3".into());
+        click_id(&mut screen, waypoints::SUBMIT);
+        assert_eq!(events(&mut screen), ["waypoint\tadd\tBase\t1 2 3"]);
+        let base = ["Base", "1 2 3", "#E25303", "shown"];
+        let state = |form: [&str; 3]| {
+            let mut values = vec!["", "world"];
+            values.extend(form);
+            values.extend(base);
+            values.extend(["Farm", "9 9 9", "#3FB950", "hidden"]);
+            strings(&values)
+        };
+        screen.set_page_state(-5, state(["", "", ""]));
+        assert_eq!(screen.waypoint_form, WaypointForm::default());
+        assert_eq!(screen.waypoints_summary(), "2 in this world, 1 hidden");
+        click_id(&mut screen, pages::part(0, 1));
+        click_id(&mut screen, pages::part(1, 2));
+        click_id(&mut screen, pages::part(0, 3));
+        assert_eq!(
+            events(&mut screen),
+            [
+                "waypoint\tcolor\t0",
+                "waypoint\ttoggle\t1",
+                "waypoint\tedit\t0"
+            ]
+        );
+        screen.set_page_state(-5, state(["0", "Base", "1 2 3"]));
+        screen.text(" camp".into());
+        assert!(press(&mut screen, 257));
+        click_id(&mut screen, waypoints::CANCEL);
+        assert_eq!(
+            events(&mut screen),
+            ["waypoint\tsave\tBase camp\t1 2 3", "waypoint\tcancel"]
+        );
+        screen.set_page_state(-5, state(["", "", ""]));
+        assert_eq!(screen.waypoint_form, WaypointForm::default());
+        click_id(&mut screen, pages::part(1, 4));
+        assert!(events(&mut screen).is_empty(), "deleting asks first");
+        for _ in 0..20 {
+            screen.frame(0.05);
+        }
+        click_id(&mut screen, DIALOG);
+        assert_eq!(events(&mut screen), ["waypoint\tdelete\t1"]);
     }
 
     #[test]
