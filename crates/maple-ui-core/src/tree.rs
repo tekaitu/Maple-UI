@@ -120,6 +120,11 @@ impl UiTree {
         self.node(id).map(|node| node.scroll_offset)
     }
 
+    /// Where a component is, whatever its type.
+    pub fn bounds(&self, id: ComponentId) -> Option<Rect> {
+        self.node(id).map(|node| node.component.bounds())
+    }
+
     /// Restricts keyboard traversal and pointer focus to a component subtree until popped.
     /// Nested scopes preserve and restore the previous focused component.
     pub fn push_focus_scope(&mut self, root: ComponentId) -> bool {

@@ -330,6 +330,7 @@ pub struct ColorPicker {
     editing_hex: bool,
     hex_draft: String,
     invalid_hex: bool,
+    opaque: bool,
 }
 
 impl ColorPicker {
@@ -348,14 +349,28 @@ impl ColorPicker {
             editing_hex: false,
             hex_draft: color_hex(color),
             invalid_hex: false,
+            opaque: false,
         }
+    }
+    /// Picks colors without transparency, written as `#RRGGBB`.
+    pub fn opaque(mut self) -> Self {
+        self.opaque = true;
+        self.set_color(Color(self.color().0 | 0xFF00_0000));
+        self
+    }
+    fn code(&self, color: Color) -> String {
+        let mut code = color_hex(color);
+        if self.opaque {
+            code.truncate(7);
+        }
+        code
     }
     pub fn color(&self) -> Color {
         hsva_to_rgba(self.hue, self.saturation, self.value, self.alpha)
     }
     pub fn set_color(&mut self, color: Color) {
         (self.hue, self.saturation, self.value, self.alpha) = rgba_to_hsva(color);
-        self.hex_draft = color_hex(color);
+        self.hex_draft = self.code(color);
         self.invalid_hex = false;
     }
     pub fn set_disabled(&mut self, disabled: bool) {
@@ -366,13 +381,15 @@ impl ColorPicker {
         }
     }
     pub fn hex_value(&self) -> String {
-        color_hex(self.color())
+        self.code(self.color())
     }
     fn regions(&self) -> (Rect, Rect, Rect, Rect) {
         let pad = 8.0;
         let field_h = 22.0;
         let gap = 7.0;
-        let top_h = (self.bounds.height - pad * 2.0 - field_h - gap * 2.0).max(24.0);
+        // Without an alpha strip the space goes to the color field.
+        let strip = if self.opaque { 0.0 } else { gap };
+        let top_h = (self.bounds.height - pad * 2.0 - field_h - gap - strip).max(24.0);
         let hue_w = 12.0;
         let sv_w = (self.bounds.width - pad * 2.0 - hue_w - gap).max(32.0);
         let sv = Rect::new(self.bounds.x + pad, self.bounds.y + pad, sv_w, top_h);
@@ -381,11 +398,11 @@ impl ColorPicker {
             self.bounds.x + pad,
             sv.y + top_h + gap,
             self.bounds.width - pad * 2.0,
-            7.0,
+            strip,
         );
         let hex = Rect::new(
             self.bounds.x + pad,
-            alpha.y + 11.0,
+            alpha.y + if self.opaque { 0.0 } else { 11.0 },
             self.bounds.width - pad * 2.0,
             field_h,
         );
@@ -404,7 +421,7 @@ impl ColorPicker {
             }
             None => {}
         }
-        self.hex_draft = color_hex(self.color());
+        self.hex_draft = self.code(self.color());
     }
     fn commit_hex(&mut self) -> bool {
         let parsed = parse_hex_color(&self.hex_draft, self.alpha);
@@ -490,7 +507,7 @@ impl Component for ColorPicker {
                     .chars()
                     .filter(|ch| ch.is_ascii_hexdigit() || *ch == '#')
                 {
-                    if self.hex_draft.len() < 9 {
+                    if self.hex_draft.len() < if self.opaque { 7 } else { 9 } {
                         self.hex_draft.push(ch.to_ascii_uppercase());
                     }
                 }
@@ -594,26 +611,28 @@ impl Component for ColorPicker {
             Color::TRANSPARENT,
             theme.colors.text,
         );
-        painter.rounded_rect(alpha, 3.0, Color(0xFF35_3940), Color::TRANSPARENT);
-        painter.linear_gradient(
-            alpha,
-            &[
-                GradientStop::new(0.0, Color(self.color().0 & 0x00FF_FFFF)),
-                GradientStop::new(1.0, self.color()),
-            ],
-            GradientAxis::Horizontal,
-        );
-        painter.rounded_rect(
-            Rect::new(
-                alpha.x + self.alpha * alpha.width - 2.0,
-                alpha.y - 2.0,
-                4.0,
-                alpha.height + 4.0,
-            ),
-            2.0,
-            theme.colors.text,
-            Color::TRANSPARENT,
-        );
+        if !self.opaque {
+            painter.rounded_rect(alpha, 3.0, Color(0xFF35_3940), Color::TRANSPARENT);
+            painter.linear_gradient(
+                alpha,
+                &[
+                    GradientStop::new(0.0, Color(self.color().0 & 0x00FF_FFFF)),
+                    GradientStop::new(1.0, self.color()),
+                ],
+                GradientAxis::Horizontal,
+            );
+            painter.rounded_rect(
+                Rect::new(
+                    alpha.x + self.alpha * alpha.width - 2.0,
+                    alpha.y - 2.0,
+                    4.0,
+                    alpha.height + 4.0,
+                ),
+                2.0,
+                theme.colors.text,
+                Color::TRANSPARENT,
+            );
+        }
         painter.rounded_rect(
             hex,
             4.0,
@@ -646,7 +665,11 @@ impl Component for ColorPicker {
             if self.invalid_hex {
                 "Invalid"
             } else {
-                "HEX · RGBA"
+                if self.opaque {
+                    "HEX"
+                } else {
+                    "HEX · RGBA"
+                }
             },
             hex.x + hex.width - 7.0,
             hex.y + 5.0,

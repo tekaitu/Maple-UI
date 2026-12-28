@@ -986,7 +986,8 @@ impl Slider {
     }
     pub fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
-        self.dragging = false;
+        // Hosts repeat this with every value they send back, also in the middle of a drag.
+        self.dragging &= !disabled;
     }
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;

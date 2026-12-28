@@ -1072,7 +1072,7 @@ impl HudEditorState {
             }
             "COLOR" => {
                 let color = parse_maple_color(&value);
-                let mut control = ColorPicker::new(HUD_SETTINGS_CONTROL, color);
+                let mut control = ColorPicker::new(HUD_SETTINGS_CONTROL, color).opaque();
                 control.set_disabled(!self.setting_active[i]);
                 self.add(control);
             }
@@ -5725,6 +5725,43 @@ mod tests {
             assert!(list.y + list.height <= control.y, "{selected}");
             assert!(control.y + control.height <= reset.y, "{selected}");
         }
+    }
+
+    #[test]
+    fn hud_editor_controls_survive_the_host_sending_their_value_back() {
+        let mut editor = editor_with_fps(Some(0));
+        editor.open_settings();
+        let row = |kind: &str, value: &str| HudSetting {
+            key: "option".into(),
+            label: "Option".into(),
+            kind: kind.into(),
+            value: value.into(),
+            default: value.into(),
+            choices: Vec::new(),
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            active: true,
+            unit: "%".into(),
+        };
+        editor.set_settings(vec![row("SLIDER", "50")]);
+        let slider = editor.tree.bounds(HUD_SETTINGS_CONTROL).unwrap();
+        let y = slider.y + slider.height * 0.5;
+        editor.mouse(slider.x, y, 0, true);
+        editor.set_settings(vec![row("SLIDER", "0")]);
+        editor.pending.clear();
+        editor.pointer_move(slider.x + slider.width, y);
+        assert_eq!(editor.poll().as_deref(), Some("setting\toption\t100"));
+        editor.mouse(slider.x + slider.width, y, 0, false);
+
+        // Maple stores colors as #RRGGBB; anything else would fall back to the option's default.
+        editor.set_settings(vec![row("COLOR", "#E25303")]);
+        editor.pending.clear();
+        let picker = editor.tree.bounds(HUD_SETTINGS_CONTROL).unwrap();
+        editor.mouse(picker.x + 9.0, picker.y + 9.0, 0, true);
+        let event = editor.poll().unwrap();
+        let color = event.strip_prefix("setting\toption\t#").unwrap();
+        assert_eq!(color.len(), 6, "{event}");
     }
 
     #[test]
