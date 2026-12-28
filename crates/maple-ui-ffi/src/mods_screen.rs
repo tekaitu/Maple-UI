@@ -3,7 +3,8 @@
 //! The host owns the features and their values. It describes them with [`ModEntry`] and [`HudSetting`] rows, reads what the
 //! player did from [`ModsScreen::poll`], applies it, and sends the new state back. Events are tab-separated:
 //! `enabled <mod> <bool>`, `favorite <mod> <bool>`, `open <mod>`, `page mods|appearance`, `setting <key> <value>`, `reset`,
-//! `position <mod>`, `navigate hud|done`.
+//! `position <mod>`, `navigate hud|done`, `page profiles|keys`, `profile create <name>`, `profile load|save|share|delete <row>`,
+//! `profile share_current|import`, `key listen|clear <row>`, `key reset`.
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -20,6 +21,9 @@ use maple_ui_core::{
     UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
+
+mod pages;
+use pages::{Bindings, Profiles, NAME};
 
 use crate::{map_key, parse_maple_color, quantize, HudSetting};
 
@@ -61,12 +65,14 @@ const FIRST_ROW: u64 = 1000;
 const FIRST_GROUP: u64 = 5000;
 
 const ICON_SETTINGS: u32 = 8;
+const ICON_LIST: u32 = 11;
 const ICON_BACK: u32 = 14;
 const ICON_STAR: u32 = 18;
 const ICON_SEARCH: u32 = 21;
 const ICON_CLOSE: u32 = 23;
 const ICON_HUD: u32 = 27;
 const ICON_APPEARANCE: u32 = 29;
+const ICON_KEY: u32 = 60;
 const KEY_F: u32 = 70;
 
 /// Strings and numbers per feature in the host's flat arrays.
@@ -114,6 +120,20 @@ enum Page {
     Mods,
     Mod(usize),
     Appearance,
+    Profiles,
+    Keys,
+}
+
+impl Page {
+    /// Its place in the navigation.
+    fn destination(self) -> usize {
+        match self {
+            Self::Mods | Self::Mod(_) => 0,
+            Self::Profiles => 1,
+            Self::Keys => 2,
+            Self::Appearance => 3,
+        }
+    }
 }
 
 pub(crate) struct ModsScreen {
@@ -139,6 +159,12 @@ pub(crate) struct ModsScreen {
     /// The page has to be built again once nothing is being dragged.
     stale: bool,
     pending: VecDeque<String>,
+    /// The event to send when the player agrees to what the dialog asks.
+    confirmed: String,
+    profiles: Profiles,
+    bindings: Bindings,
+    /// The name being typed for a new profile.
+    new_profile: String,
 }
 
 impl ModsScreen {
@@ -172,6 +198,10 @@ impl ModsScreen {
             built: Page::Mods,
             stale: false,
             pending: VecDeque::new(),
+            confirmed: String::new(),
+            profiles: Profiles::default(),
+            bindings: Bindings::default(),
+            new_profile: String::new(),
         };
         screen.rebuild();
         screen
@@ -218,11 +248,14 @@ impl ModsScreen {
         }
     }
 
-    /// Opens a page as if the player had: a feature's index, -1 for the list, -2 for the appearance options.
+    /// Opens a page as if the player had: a feature's index, -1 for the list, -2 for the appearance options,
+    /// -3 for the profiles, -4 for the key binds.
     pub fn open_page(&mut self, page: i32) {
         self.open(match usize::try_from(page) {
             Ok(index) if index < self.mods.len() => Page::Mod(index),
             Err(_) if page == -2 => Page::Appearance,
+            Err(_) if page == -3 => Page::Profiles,
+            Err(_) if page == -4 => Page::Keys,
             _ => Page::Mods,
         });
     }
@@ -317,6 +350,8 @@ impl ModsScreen {
             Page::Mods => self.build_mods(compact),
             Page::Mod(index) => self.build_mod(index, width),
             Page::Appearance => self.build_appearance(),
+            Page::Profiles => self.build_profiles(compact),
+            Page::Keys => self.build_keys(),
         }
         self.tree.layout();
         self.refresh();
@@ -363,11 +398,13 @@ impl ModsScreen {
             NAVIGATION,
             [
                 NavigationItem::new("Mods").with_icon(ICON_SETTINGS),
+                NavigationItem::new("Profiles").with_icon(ICON_LIST),
+                NavigationItem::new("Key binds").with_icon(ICON_KEY),
                 NavigationItem::new("Appearance").with_icon(ICON_APPEARANCE),
             ],
         );
         navigation.set_icons_only(compact);
-        navigation.set_selected(usize::from(self.page == Page::Appearance));
+        navigation.set_selected(self.page.destination());
         self.add(SIDEBAR, navigation, LayoutItem::default());
     }
 
@@ -668,6 +705,7 @@ impl ModsScreen {
             Page::Appearance => {
                 self.set_subtitle("Colors, font and background of every Maple screen".into());
             }
+            Page::Profiles | Page::Keys => self.show_page_summary(),
         }
         self.show_values();
     }
@@ -865,12 +903,14 @@ impl ModsScreen {
         self.pending.push_back(match page {
             Page::Mods => "page\tmods".into(),
             Page::Appearance => "page\tappearance".into(),
+            Page::Profiles => "page\tprofiles".into(),
+            Page::Keys => "page\tkeys".into(),
             Page::Mod(index) => format!("open\t{index}"),
         });
         self.tree.focus_component(match page {
             Page::Mods => GRID,
             Page::Mod(_) => BACK,
-            Page::Appearance => NAVIGATION,
+            Page::Appearance | Page::Profiles | Page::Keys => NAVIGATION,
         });
     }
 
@@ -918,18 +958,21 @@ impl ModsScreen {
             .tree
             .component::<NavigationList>(NAVIGATION)
             .and_then(NavigationList::selected_index);
-        let current = usize::from(self.page == Page::Appearance);
-        if destination.is_some_and(|index| index != current) {
-            self.open(if current == 0 {
-                Page::Appearance
-            } else {
-                Page::Mods
+        let chosen = destination.filter(|index| *index != self.page.destination());
+        if let Some(index) = chosen {
+            self.open(match index {
+                0 => Page::Mods,
+                1 => Page::Profiles,
+                2 => Page::Keys,
+                _ => Page::Appearance,
             });
             return;
         }
         match self.page {
             Page::Mods => self.after_mods_input(),
             Page::Mod(index) => self.after_mod_input(index),
+            Page::Profiles => self.after_profiles_input(),
+            Page::Keys => self.after_keys_input(),
             Page::Appearance => {}
         }
         if self.page != Page::Mods {
@@ -1005,11 +1048,12 @@ impl ModsScreen {
                 Page::Mod(index) => self.mods[index].name.clone(),
                 _ => "Maple's appearance".into(),
             };
-            self.dialog.set_content(
+            self.confirm(
                 "Reset options",
                 format!("Restore the default options for {name}?"),
+                "Reset",
+                "reset".into(),
             );
-            self.dialog.open_at(self.tree.context().time_seconds());
         }
         for index in 0..self.settings.len() {
             let (_, control) = option_ids(index);
@@ -1044,9 +1088,17 @@ impl ModsScreen {
         }
     }
 
+    /// Asks before doing something that cannot be undone; `event` is sent when the player agrees.
+    fn confirm(&mut self, title: &str, message: String, action: &str, event: String) {
+        self.dialog.set_content(title, message);
+        self.dialog.set_actions(action, "Cancel");
+        self.dialog.open_at(self.tree.context().time_seconds());
+        self.confirmed = event;
+    }
+
     fn after_dialog_input(&mut self) {
         if self.dialog.take_result() == Some(DialogAction::Confirmed) {
-            self.pending.push_back("reset".into());
+            self.pending.push_back(std::mem::take(&mut self.confirmed));
         }
     }
 
@@ -1147,6 +1199,10 @@ impl ModsScreen {
         if pressed && key == KEY_F && (modifiers.control || modifiers.meta) {
             self.open(Page::Mods);
             return self.tree.focus_component(SEARCH);
+        }
+        if pressed && mapped == Key::Enter && self.tree.context().focused() == Some(NAME) {
+            self.create_profile();
+            return true;
         }
         let event = if pressed && (modifiers.control || modifiers.meta) && mapped != Key::Cut {
             UiEvent::KeyDownWithModifiers {
@@ -1513,12 +1569,22 @@ mod tests {
             (960.0, 540.0),
         ] {
             let mut screen = screen_of(width, height);
-            for page in [Page::Mods, Page::Mod(0), Page::Appearance] {
+            screen.set_page_state(-3, strings(&["Solo", "", "Solo", "Bed Wars"]));
+            screen.set_page_state(-4, strings(&["Zoom", "", "C", "bound"]));
+            for page in [
+                Page::Mods,
+                Page::Mod(0),
+                Page::Appearance,
+                Page::Profiles,
+                Page::Keys,
+            ] {
                 screen.open(page);
-                screen.set_settings(vec![
-                    setting("shadow", "TOGGLE", "true"),
-                    setting("scale", "SLIDER", "50"),
-                ]);
+                if matches!(page, Page::Mod(_) | Page::Appearance) {
+                    screen.set_settings(vec![
+                        setting("shadow", "TOGGLE", "true"),
+                        setting("scale", "SLIDER", "50"),
+                    ]);
+                }
                 let window = screen.bounds(WINDOW.0).unwrap();
                 assert!(window.x >= 0.0 && window.x + window.width <= width);
                 for id in [
@@ -1537,6 +1603,12 @@ mod tests {
                     POSITION,
                     RESET,
                     OPTIONS,
+                    NAME,
+                    pages::CREATE,
+                    pages::IMPORT,
+                    pages::RESET_KEYS,
+                    pages::part(0, 1),
+                    pages::part(0, 4),
                 ] {
                     let Some(bounds) = screen.bounds(id.0) else {
                         continue;
@@ -1557,6 +1629,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn profiles_are_created_used_and_deleted() {
+        let mut screen = screen();
+        screen.open_page(-3);
+        assert_eq!(events(&mut screen), ["page\tprofiles"]);
+        assert!(screen.bounds(NO_OPTIONS.0).is_some());
+        click_id(&mut screen, NAME);
+        screen.text("Bed Wars".into());
+        // A new state from the host must not lose what is being typed.
+        screen.set_page_state(-3, strings(&["", "", "Solo", "Duels"]));
+        assert!(screen.bounds(NO_OPTIONS.0).is_none());
+        assert!(press(&mut screen, 257));
+        assert_eq!(events(&mut screen), ["profile\tcreate\tBed Wars"]);
+        assert!(screen.new_profile.is_empty());
+        click_id(&mut screen, pages::part(1, 1));
+        click_id(&mut screen, pages::part(0, 3));
+        click_id(&mut screen, pages::SHARE_CURRENT);
+        click_id(&mut screen, pages::IMPORT);
+        assert_eq!(
+            events(&mut screen),
+            [
+                "profile\tload\t1",
+                "profile\tshare\t0",
+                "profile\tshare_current",
+                "profile\timport"
+            ]
+        );
+        click_id(&mut screen, pages::part(1, 4));
+        assert!(events(&mut screen).is_empty(), "deleting asks first");
+        for _ in 0..20 {
+            screen.frame(0.05);
+        }
+        click_id(&mut screen, DIALOG);
+        assert_eq!(events(&mut screen), ["profile\tdelete\t1"]);
+    }
+
+    #[test]
+    fn keys_are_changed_cleared_and_reset() {
+        let mut screen = screen();
+        screen.open_page(-4);
+        let rows = ["Zoom", "", "C", "bound", "Switch FPS", "", "None", ""];
+        screen.set_page_state(-4, strings(&rows));
+        events(&mut screen);
+        click_id(&mut screen, pages::part(1, 1));
+        click_id(&mut screen, pages::part(0, 2));
+        assert_eq!(events(&mut screen), ["key\tlisten\t1", "key\tclear\t0"]);
+        click_id(&mut screen, pages::part(1, 2));
+        assert!(events(&mut screen).is_empty(), "there is no key to remove");
+        click_id(&mut screen, pages::RESET_KEYS);
+        for _ in 0..20 {
+            screen.frame(0.05);
+        }
+        click_id(&mut screen, DIALOG);
+        assert_eq!(events(&mut screen), ["key\treset"]);
     }
 
     #[test]

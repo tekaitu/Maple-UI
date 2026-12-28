@@ -8,6 +8,7 @@ use maple_ui_core::{
     TextureHandle, Transition, UiContext, UiEvent,
 };
 
+use crate::cards::wrap_lines;
 use crate::controls::{draw_label, draw_surface, fade_color, mix_color, place_popup};
 
 fn text(painter: &mut dyn Painter, value: &str, x: f32, y: f32, color: Color, size: f32) {
@@ -2705,14 +2706,19 @@ impl Component for EmptyState {
                 .with_align(TextAlign::Center)
                 .with_weight(FontWeight::Bold),
         );
-        p.styled_text(
-            &self.body,
-            center,
-            self.bounds.y + 55.0,
-            TextStyle::small()
-                .with_color(t.colors.muted)
-                .with_align(TextAlign::Center),
-        );
+        let body = TextStyle::small()
+            .with_color(t.colors.muted)
+            .with_align(TextAlign::Center);
+        // The action, when there is one, takes the place of a second line.
+        let lines = if self.action.is_some() { 1 } else { 2 };
+        let room = self.bounds.width - 16.0;
+        for (index, line) in wrap_lines(&self.body, room, body, lines, c)
+            .iter()
+            .enumerate()
+        {
+            let y = self.bounds.y + 55.0 + index as f32 * body.line_height;
+            p.styled_text(line, center, y, body);
+        }
         if let Some(action) = &self.action {
             p.styled_text(
                 action,
