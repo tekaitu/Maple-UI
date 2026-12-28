@@ -3914,7 +3914,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    6
+    7
 }
 
 #[no_mangle]
@@ -4261,7 +4261,8 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     }));
 }
 
-/// Returns to a page of the Mods screen: a feature's index, -1 for the list, -2 for the appearance options.
+/// Returns to a page of the Mods screen: a feature's index, -1 for the list, -2 for the appearance options,
+/// -3 for the profiles, -4 for the key binds.
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsOpen(
     _env: JNIEnv<'_>,
@@ -4275,6 +4276,25 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 mods.open_page(page);
             }
         })
+    }));
+}
+
+/// Fills the profiles (-3) or key binds (-4) page of the Mods screen; see `ModsScreen::set_page_state`.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetPageState(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    page: jint,
+    values: JObjectArray<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let values = java_strings(&mut env, &values);
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.set_page_state(page, values);
+            }
+        });
     }));
 }
 

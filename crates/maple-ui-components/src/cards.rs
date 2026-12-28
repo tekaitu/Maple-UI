@@ -549,7 +549,7 @@ impl Paragraph {
 }
 
 /// Wraps text and ends the last allowed line with an ellipsis when there is more.
-fn wrap_lines(
+pub(crate) fn wrap_lines(
     text: &str,
     width: f32,
     style: TextStyle,
@@ -622,7 +622,8 @@ pub struct SettingRow {
     hint: String,
     active: bool,
     control_width: f32,
-    hint_lines: RefCell<(f32, Vec<String>)>,
+    /// The label and hint as they fit the width they were measured for.
+    fitted: RefCell<(f32, String, Vec<String>)>,
 }
 impl SettingRow {
     const PAD: f32 = 8.0;
@@ -640,7 +641,7 @@ impl SettingRow {
             hint: hint.into(),
             active: true,
             control_width,
-            hint_lines: RefCell::new((-1.0, Vec::new())),
+            fitted: RefCell::new((-1.0, String::new(), Vec::new())),
         }
     }
     /// An inactive option has no effect right now and is drawn muted.
@@ -649,9 +650,10 @@ impl SettingRow {
     }
     fn wrap(&self, width: f32, context: &UiContext) {
         let width = (width - Self::PAD * 3.0 - self.control_width).max(20.0);
-        if self.hint_lines.borrow().0 != width {
-            *self.hint_lines.borrow_mut() = (
+        if self.fitted.borrow().0 != width {
+            *self.fitted.borrow_mut() = (
                 width,
+                ellipsize_text(&self.label, width, TextStyle::body(), context),
                 wrap_lines(&self.hint, width, TextStyle::small(), 3, context),
             );
         }
@@ -669,7 +671,7 @@ impl Component for SettingRow {
     }
     fn measure(&self, available: Size, context: &UiContext) -> Size {
         self.wrap(available.width, context);
-        let lines = self.hint_lines.borrow().1.len() as f32;
+        let lines = self.fitted.borrow().2.len() as f32;
         Size::new(
             available.width,
             (13.0 + 11.0 + lines * TextStyle::small().line_height).max(30.0),
@@ -688,17 +690,17 @@ impl Component for SettingRow {
             colors.surface,
             colors.border,
         );
-        let lines = self.hint_lines.borrow();
+        let fitted = self.fitted.borrow();
         let small = TextStyle::small().with_color(fade_color(
             colors.muted,
             if self.active { 1.0 } else { 0.6 },
         ));
-        let height = 12.0 + lines.1.len() as f32 * small.line_height;
+        let height = 12.0 + fitted.2.len() as f32 * small.line_height;
         let y = self.bounds.y + (self.bounds.height - height) * 0.5;
         let x = self.bounds.x + Self::PAD;
         draw_label(
             painter,
-            &self.label,
+            &fitted.1,
             x,
             y,
             if self.active {
@@ -708,7 +710,7 @@ impl Component for SettingRow {
             },
             TextAlign::Left,
         );
-        for (index, line) in lines.1.iter().enumerate() {
+        for (index, line) in fitted.2.iter().enumerate() {
             painter.styled_text(line, x, y + 12.0 + index as f32 * small.line_height, small);
         }
     }

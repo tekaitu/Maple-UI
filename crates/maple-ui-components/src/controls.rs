@@ -3389,7 +3389,7 @@ impl Component for Dialog {
             fade_color(theme.colors.shadow, progress),
         );
         let surface =
-            Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((235.0 * progress) as u32) << 24);
+            Color((theme.colors.surface.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
         let border =
             Color((theme.colors.border.0 & 0x00FF_FFFF) | ((255.0 * progress) as u32) << 24);
         painter.rounded_rect(
