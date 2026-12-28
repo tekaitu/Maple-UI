@@ -12,6 +12,7 @@ pub struct Panel {
     title: String,
     blur_radius: f32,
     icon: Option<TextureHandle>,
+    icon_tint: Color,
     surface: Option<Color>,
     border_color: Option<Color>,
     radius: Option<f32>,
@@ -28,6 +29,7 @@ impl Panel {
             title: title.into(),
             blur_radius: 0.0,
             icon: None,
+            icon_tint: Color(0xFFFF_FFFF),
             surface: None,
             border_color: None,
             radius: None,
@@ -53,6 +55,12 @@ impl Panel {
     /// Adds a host-registered texture glyph to the panel heading.
     pub fn with_icon(mut self, texture: TextureHandle) -> Self {
         self.icon = Some(texture);
+        self
+    }
+
+    /// Colors the heading's texture, for marks drawn in white.
+    pub fn with_icon_tint(mut self, tint: Color) -> Self {
+        self.icon_tint = tint;
         self
     }
 
@@ -144,7 +152,7 @@ impl Component for Panel {
                 self.bounds.y + (self.bounds.height - 15.0) * 0.5
             };
             let icon_bounds = Rect::new(self.bounds.x + 12.0, icon_y, 15.0, 15.0);
-            painter.texture(icon, icon_bounds, Color(0xFFFF_FFFF));
+            painter.texture(icon, icon_bounds, self.icon_tint);
             if has_title {
                 painter.styled_text(
                     &self.title,

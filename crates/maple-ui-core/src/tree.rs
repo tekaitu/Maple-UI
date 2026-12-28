@@ -120,6 +120,27 @@ impl UiTree {
         self.node(id).map(|node| node.scroll_offset)
     }
 
+    /// Whether a component or scrollbar is being dragged.
+    pub fn is_dragging(&self) -> bool {
+        !self.pointer_capture.is_empty() || self.scrollbar_drag.is_some()
+    }
+
+    /// Scrolls a container to a remembered offset, limited to its content.
+    pub fn set_scroll_offset(&mut self, id: ComponentId, offset: f32) {
+        self.layout();
+        if let Some(index) = self.node_index(id) {
+            let bounds = self.nodes[index].component.bounds();
+            self.nodes[index].scroll_offset = offset;
+            self.layout_node(id, bounds);
+        }
+    }
+
+    /// Scrolls the containers around a component until it can be seen.
+    pub fn scroll_into_view(&mut self, id: ComponentId) {
+        self.layout();
+        self.ensure_visible(id);
+    }
+
     /// Where a component is, whatever its type.
     pub fn bounds(&self, id: ComponentId) -> Option<Rect> {
         self.node(id).map(|node| node.component.bounds())
@@ -848,9 +869,6 @@ impl UiTree {
     }
     fn hit_overlay_node(&self, id: ComponentId, point: Point) -> Option<ComponentId> {
         let node = self.node(id)?;
-        if node.container.is_some_and(|layout| layout.clip) && !node.clip_bounds.contains(point) {
-            return None;
-        }
         // Child overlays paint after their parent's overlay; later siblings paint last.
         for child in node.children.iter().rev() {
             if let Some(hit) = self.hit_overlay_node(*child, point) {
@@ -997,16 +1015,10 @@ impl UiTree {
         let Some(node) = self.node(id) else {
             return;
         };
-        let clip = node.container.is_some_and(|layout| layout.clip);
-        if clip {
-            painter.push_clip(node.clip_bounds);
-        }
+        // Popups belong to the screen: one opened near the end of a scrolling list reaches past it.
         node.component.paint_overlay(painter, &self.context);
         for child in &node.children {
             self.paint_overlays(*child, painter);
-        }
-        if clip {
-            painter.pop_clip();
         }
     }
     fn node_index(&self, id: ComponentId) -> Option<usize> {
@@ -1567,7 +1579,8 @@ mod tests {
 
         let mut painter = ClipPainter::default();
         tree.paint(&mut painter);
-        assert_eq!(painter.0, vec![Rect::new(5.0, 10.0, 90.0, 30.0); 2]);
+        // Content is clipped once. Popups are not: they may reach past the container.
+        assert_eq!(painter.0, vec![Rect::new(5.0, 10.0, 90.0, 30.0)]);
         assert!(!tree.dispatch(UiEvent::PointerDown {
             position: Point::new(10.0, 5.0),
             button: 0,

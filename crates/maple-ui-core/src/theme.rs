@@ -92,6 +92,8 @@ pub struct ThemePalette {
     pub selected: Color,
     pub disabled: Color,
     pub danger: Color,
+    /// Text and icons on `primary`.
+    pub on_primary: Color,
     /// Default low-elevation shadow tint. Hosts should preserve its alpha.
     pub shadow: Color,
 }
@@ -126,6 +128,7 @@ impl Theme {
                 selected: website_tokens::LIGHT_BACKGROUND_SECONDARY,
                 disabled: Color(0xFF9AA3B2),
                 danger: Color(0xFFB91C1C),
+                on_primary: Color(0xFF14161A),
                 shadow: Color(0x1F0F172A),
             },
             spacing: [
@@ -163,6 +166,7 @@ impl Theme {
                 selected: Color(0xFF33231C),
                 disabled: Color(0xFF5C5A58),
                 danger: Color(0xFFEF6B6B),
+                on_primary: Color(0xFF14161A),
                 shadow: Color(0xAA000000),
             },
             spacing: [

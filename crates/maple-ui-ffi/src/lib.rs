@@ -29,6 +29,9 @@ use maple_ui_core::{
 };
 use maple_ui_render::CommandBuffer;
 
+mod mods_screen;
+use mods_screen::{opaque_hex, ModEntry, ModsScreen, MOD_NUMBERS, MOD_STRINGS};
+
 const ROOT: ComponentId = ComponentId(1);
 const BUTTON: ComponentId = ComponentId(3);
 const ICON: ComponentId = ComponentId(4);
@@ -119,6 +122,7 @@ fn theme_from_palette(palette: &[i32]) -> Theme {
     theme.colors.selected = color(10);
     theme.colors.danger = color(11);
     theme.colors.disabled = color(0);
+    theme.colors.on_primary = color(14);
     theme
 }
 
@@ -213,6 +217,7 @@ struct Session {
     dialog_scope: bool,
     toasts: ToastCenter,
     hud_editor: Option<HudEditorState>,
+    mods: Option<ModsScreen>,
     dashboard_theme: Option<Theme>,
 }
 
@@ -259,6 +264,8 @@ const HUD_LIST: ComponentId = ComponentId(331);
 const HUD_RESTORE: ComponentId = ComponentId(332);
 const HUD_RESET_POSITION: ComponentId = ComponentId(333);
 const HUD_RESET_OPTIONS: ComponentId = ComponentId(334);
+const HUD_LAYOUTS: ComponentId = ComponentId(335);
+const HUD_LAYOUTS_BACK: ComponentId = ComponentId(336);
 const HUD_TOOLBAR_PANEL: ComponentId = ComponentId(340);
 const HUD_LIST_PANEL: ComponentId = ComponentId(341);
 const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
@@ -292,7 +299,19 @@ const HUD_FEATURE_COSMETICS: u32 = 4;
 #[cfg(test)]
 const HUD_FEATURES_ALL: u32 = HUD_FEATURE_SETTINGS | HUD_FEATURE_SOCIAL | HUD_FEATURE_COSMETICS;
 
+/// Ready-made HUD layouts, as shown and as named to the host, which decides what each contains.
+const HUD_LAYOUT_CHOICES: [(&str, &str); 4] = [
+    ("Default", "default"),
+    ("Minimal", "minimal"),
+    ("PvP", "pvp"),
+    ("Exploration", "exploration"),
+];
+
 struct HudEditorState {
+    /// The widget list shows ready-made layouts instead.
+    layouts_open: bool,
+    /// A layout was applied and the host can still restore the one before it.
+    layout_undo: bool,
     features: u32,
     tree: UiTree,
     commands: CommandBuffer,
@@ -304,6 +323,7 @@ struct HudEditorState {
     settings_left: bool,
     search: String,
     visible_items: Vec<usize>,
+    visible_layouts: Vec<(&'static str, &'static str)>,
     last_list_selection: Option<usize>,
     last_list_action: u32,
     activations: HashMap<ComponentId, u32>,
@@ -351,10 +371,13 @@ impl HudEditorState {
             items,
             selected,
             list_open: false,
+            layouts_open: false,
+            layout_undo: false,
             settings_open: false,
             settings_left: false,
             search: String::new(),
             visible_items: Vec::new(),
+            visible_layouts: Vec::new(),
             last_list_selection: None,
             last_list_action: 0,
             activations: HashMap::new(),
@@ -487,6 +510,8 @@ impl HudEditorState {
         self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
         self.add(Button::new(HUD_RESTORE, "Add / remove").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LAYOUTS, "Layouts").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LAYOUTS_BACK, "Back to widgets").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_RESET_POSITION, "Reset position").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_RESET_OPTIONS, "Reset options").with_style(ButtonStyle::Subtle));
         self.add(VirtualList::new(
@@ -652,17 +677,34 @@ impl HudEditorState {
                     (popup_h - 110.0).max(36.0),
                 ),
             );
-            self.tree.set_bounds(
-                HUD_RESTORE,
-                Rect::new(
-                    popup_x + 10.0,
-                    popup_y + popup_h - 34.0,
-                    popup_w - 20.0,
-                    26.0,
-                ),
+            let row = Rect::new(
+                popup_x + 10.0,
+                popup_y + popup_h - 34.0,
+                popup_w - 20.0,
+                26.0,
             );
+            let half = (row.width - 6.0) * 0.5;
+            let (restore, layouts, back) = if self.layouts_open {
+                (hidden, hidden, row)
+            } else {
+                (
+                    Rect::new(row.x, row.y, half, row.height),
+                    Rect::new(row.x + half + 6.0, row.y, half, row.height),
+                    hidden,
+                )
+            };
+            self.tree.set_bounds(HUD_RESTORE, restore);
+            self.tree.set_bounds(HUD_LAYOUTS, layouts);
+            self.tree.set_bounds(HUD_LAYOUTS_BACK, back);
         } else {
-            for id in [HUD_LIST_PANEL, HUD_SEARCH, HUD_LIST, HUD_RESTORE] {
+            for id in [
+                HUD_LIST_PANEL,
+                HUD_SEARCH,
+                HUD_LIST,
+                HUD_RESTORE,
+                HUD_LAYOUTS,
+                HUD_LAYOUTS_BACK,
+            ] {
                 self.tree.set_bounds(id, hidden);
             }
         }
@@ -689,12 +731,6 @@ impl HudEditorState {
                 self.tree.set_bounds(HUD_SETTINGS_PANEL, hidden);
                 self.tree.set_bounds(HUD_SETTINGS_LIST, hidden);
                 self.tree.set_bounds(HUD_SETTINGS_CONTROL, hidden);
-            }
-            if !self.list_open {
-                self.tree.set_bounds(HUD_LIST_PANEL, hidden);
-                self.tree.set_bounds(HUD_SEARCH, hidden);
-                self.tree.set_bounds(HUD_LIST, hidden);
-                self.tree.set_bounds(HUD_RESTORE, hidden);
             }
             self.resize_dialog
                 .set_bounds(Rect::new(0.0, 0.0, width, height));
@@ -872,6 +908,25 @@ impl HudEditorState {
 
     fn refresh_widget_list(&mut self) {
         let query = self.search.trim().to_lowercase();
+        if self.layouts_open {
+            self.visible_items.clear();
+            self.visible_layouts = HUD_LAYOUT_CHOICES
+                .into_iter()
+                .chain(self.layout_undo.then_some(("Previous layout", "undo")))
+                .filter(|(label, _)| label.to_lowercase().contains(&query))
+                .collect();
+            if let Some(list) = self.tree.component_mut::<VirtualList>(HUD_LIST) {
+                list.set_action_items(
+                    self.visible_layouts.iter().map(|(label, _)| *label),
+                    self.visible_layouts
+                        .iter()
+                        .map(|(_, key)| Some(if *key == "undo" { "Undo" } else { "Use" }.into())),
+                );
+                self.last_list_action = list.action_activations();
+                self.last_list_selection = list.selected_index();
+            }
+            return;
+        }
         self.visible_items = self
             .items
             .iter()
@@ -1103,21 +1158,12 @@ impl HudEditorState {
                 .map(|control| {
                     let (min, max, step) = self.setting_ranges[self.selected_setting];
                     let value = control.value();
-                    let quantized = if step > 0.0 {
-                        min + ((value - min) / step).round() * step
-                    } else {
-                        value
-                    };
-                    if max - min <= 10000.0 {
-                        quantized.round().to_string()
-                    } else {
-                        quantized.to_string()
-                    }
+                    quantize(value, min, max, step)
                 }),
             "COLOR" => self
                 .tree
                 .component::<ColorPicker>(HUD_SETTINGS_CONTROL)
-                .map(ColorPicker::hex_value),
+                .map(|control| opaque_hex(control.color())),
             _ => None,
         }
     }
@@ -1401,6 +1447,7 @@ impl HudEditorState {
         let mapped = map_key(key);
         if pressed && (modifiers.control || modifiers.meta) && key == 70 {
             self.list_open = true;
+            self.layouts_open = false;
             self.settings_open = false;
             self.refresh_widget_list();
             self.layout(
@@ -1522,6 +1569,8 @@ impl HudEditorState {
             HUD_ACTION_LOCK,
             HUD_ACTION_REMOVE,
             HUD_RESTORE,
+            HUD_LAYOUTS,
+            HUD_LAYOUTS_BACK,
             HUD_RESET_POSITION,
             HUD_RESET_OPTIONS,
         ] {
@@ -1593,7 +1642,13 @@ impl HudEditorState {
                 });
             if action_count > self.last_list_action {
                 self.last_list_action = action_count;
-                if let Some(index) =
+                if self.layouts_open {
+                    if let Some((_, key)) =
+                        selected_index.and_then(|at| self.visible_layouts.get(at).copied())
+                    {
+                        self.use_layout(key);
+                    }
+                } else if let Some(index) =
                     selected_index.and_then(|at| self.visible_items.get(at).copied())
                 {
                     self.select_item(index);
@@ -1639,15 +1694,38 @@ impl HudEditorState {
         }
     }
 
+    /// Asks the host for a layout. It answers by synchronizing every widget.
+    fn use_layout(&mut self, key: &str) {
+        self.pending.push_back(format!("layout\t{key}"));
+        self.layout_undo = key != "undo";
+        self.selected = None;
+        self.sync_selection();
+        self.refresh_widget_list();
+        let viewport = self.tree.context().viewport();
+        self.layout(viewport.width, viewport.height);
+    }
+
     fn activate(&mut self, id: ComponentId) {
         match id {
             HUD_TOOLBAR_SETTINGS => self.pending.push_back("navigate\tsettings".into()),
             HUD_TOOLBAR_WIDGETS => {
                 self.list_open = !self.list_open;
+                self.layouts_open = false;
                 self.settings_open = false;
                 if self.list_open {
                     self.refresh_widget_list();
                 }
+                let viewport = self.tree.context().viewport();
+                self.layout(viewport.width, viewport.height);
+            }
+            HUD_LAYOUTS | HUD_LAYOUTS_BACK => {
+                self.layouts_open = id == HUD_LAYOUTS;
+                // A filter typed for one list would hide most of the other.
+                self.search.clear();
+                if let Some(search) = self.tree.component_mut::<SearchField>(HUD_SEARCH) {
+                    search.set_value("");
+                }
+                self.refresh_widget_list();
                 let viewport = self.tree.context().viewport();
                 self.layout(viewport.width, viewport.height);
             }
@@ -1782,6 +1860,9 @@ impl HudEditorState {
                 step: self.setting_ranges[i].2,
                 active: self.setting_active[i],
                 unit: self.setting_units[i].clone(),
+                // The editor does not show these.
+                hint: String::new(),
+                group: String::new(),
             })
             .collect()
     }
@@ -1821,9 +1902,29 @@ impl HudEditorState {
 const KEY_LEFT_ALT: u32 = 342;
 const KEY_RIGHT_ALT: u32 = 346;
 
+/// A slider value in the host's whole steps.
+fn quantize(value: f32, min: f32, max: f32, step: f32) -> String {
+    let quantized = if step > 0.0 {
+        min + ((value - min) / step).round() * step
+    } else {
+        value
+    };
+    if max - min <= 10000.0 {
+        quantized.round().to_string()
+    } else {
+        quantized.to_string()
+    }
+}
+
+/// Strings per option in the host's flat arrays.
+const SETTING_STRINGS: usize = 12;
+
+#[derive(Clone)]
 struct HudSetting {
     key: String,
     label: String,
+    hint: String,
+    group: String,
     kind: String,
     value: String,
     default: String,
@@ -1836,6 +1937,37 @@ struct HudSetting {
 }
 
 impl HudSetting {
+    fn parse(strings: &[String], ranges: &[i32]) -> Vec<Self> {
+        strings
+            .chunks_exact(SETTING_STRINGS)
+            .enumerate()
+            .map(|(index, fields)| {
+                let range = |at: usize, missing: i32| {
+                    ranges.get(index * 3 + at).copied().unwrap_or(missing)
+                };
+                Self {
+                    key: fields[0].clone(),
+                    label: fields[1].clone(),
+                    kind: fields[2].clone(),
+                    value: fields[3].clone(),
+                    default: fields[4].clone(),
+                    hint: fields[5].clone(),
+                    unit: fields[6].clone(),
+                    choices: fields[9]
+                        .split('\u{1f}')
+                        .filter(|choice| !choice.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                    active: fields[10] == "true",
+                    group: fields[11].clone(),
+                    min: range(0, 0) as f32,
+                    max: range(1, 100) as f32,
+                    step: range(2, 1).max(1) as f32,
+                }
+            })
+            .collect()
+    }
+
     fn row_value(&self) -> RowValue {
         let content = match self.kind.as_str() {
             "TOGGLE" if self.value.eq_ignore_ascii_case("true") => RowContent::Text("On".into()),
@@ -2743,6 +2875,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: None,
         }
     }
@@ -2786,6 +2919,30 @@ impl Session {
                 features,
                 text_measurer,
             )),
+            mods: None,
+            dashboard_theme: None,
+        }
+    }
+
+    fn mods(
+        width: f32,
+        height: f32,
+        scale: f32,
+        theme: Theme,
+        text_measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
+        Self {
+            tree: UiTree::new(width, height, scale),
+            commands: CommandBuffer::new(),
+            dialog: Dialog::new(ComponentId(199), "Maple", ""),
+            seen_dialog_activation: 0,
+            actions: Vec::new(),
+            seen_actions: HashMap::new(),
+            pending_actions: VecDeque::new(),
+            dialog_scope: false,
+            toasts: ToastCenter::new(ComponentId(90)),
+            hud_editor: None,
+            mods: Some(ModsScreen::new(width, height, scale, theme, text_measurer)),
             dashboard_theme: None,
         }
     }
@@ -2996,6 +3153,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: Some(theme),
         }
     }
@@ -3295,6 +3453,7 @@ impl Session {
             dialog_scope: false,
             toasts,
             hud_editor: None,
+            mods: None,
             dashboard_theme: None,
         }
     }
@@ -3317,6 +3476,10 @@ impl Session {
     }
 
     fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        if let Some(mods) = &mut self.mods {
+            mods.resize(width, height, scale);
+            return;
+        }
         if let Some(editor) = &mut self.hud_editor {
             editor.resize(width, height, scale);
             return;
@@ -3331,6 +3494,10 @@ impl Session {
             .set_bounds(Rect::new(0.0, 38.0, width, (height - 38.0).max(0.0)));
     }
     fn frame(&mut self, delta_seconds: f32) {
+        if let Some(mods) = &mut self.mods {
+            mods.frame(delta_seconds);
+            return;
+        }
         if let Some(editor) = &mut self.hud_editor {
             editor.frame(delta_seconds);
             return;
@@ -3346,6 +3513,9 @@ impl Session {
         }
     }
     fn render(&mut self, mouse_x: f32, mouse_y: f32) -> Vec<u8> {
+        if let Some(mods) = &mut self.mods {
+            return mods.render(mouse_x, mouse_y);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.render(mouse_x, mouse_y);
         }
@@ -3384,6 +3554,9 @@ impl Session {
         self.commands.encode()
     }
     fn mouse(&mut self, x: f32, y: f32, button: u8, pressed: bool) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.mouse(x, y, button, pressed);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.mouse(x, y, button, pressed);
         }
@@ -3428,6 +3601,9 @@ impl Session {
         handled
     }
     fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.scroll(x, y, delta_x, delta_y);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.scroll(x, y, delta_x, delta_y);
         }
@@ -3448,6 +3624,9 @@ impl Session {
         )
     }
     fn key_with_modifiers(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.key(key, pressed, modifiers);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.key(key, pressed, modifiers);
         }
@@ -3502,6 +3681,9 @@ impl Session {
         handled
     }
     fn text(&mut self, text: String) -> bool {
+        if let Some(mods) = &mut self.mods {
+            return mods.text(text);
+        }
         if let Some(editor) = &mut self.hud_editor {
             return editor.text(text);
         }
@@ -3510,55 +3692,55 @@ impl Session {
         }
         self.tree.dispatch(UiEvent::TextInput { text })
     }
-    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor
-                .tree
-                .dispatch(UiEvent::CompositionUpdate { text, cursor });
+    /// The tree of the screen this session shows.
+    fn active_tree(&self) -> &UiTree {
+        if let Some(editor) = &self.hud_editor {
+            &editor.tree
+        } else if let Some(mods) = &self.mods {
+            mods.tree()
+        } else {
+            &self.tree
         }
-        self.tree
+    }
+    fn active_tree_mut(&mut self) -> &mut UiTree {
+        if let Some(editor) = &mut self.hud_editor {
+            &mut editor.tree
+        } else if let Some(mods) = &mut self.mods {
+            mods.tree_mut()
+        } else {
+            &mut self.tree
+        }
+    }
+    fn composition_update(&mut self, text: String, cursor: usize) -> bool {
+        self.active_tree_mut()
             .dispatch(UiEvent::CompositionUpdate { text, cursor })
     }
     fn composition_commit(&mut self, text: String) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::CompositionCommit { text });
-        }
-        self.tree.dispatch(UiEvent::CompositionCommit { text })
+        self.active_tree_mut()
+            .dispatch(UiEvent::CompositionCommit { text })
     }
     fn composition_cancel(&mut self) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::CompositionCancel);
-        }
-        self.tree.dispatch(UiEvent::CompositionCancel)
+        self.active_tree_mut().dispatch(UiEvent::CompositionCancel)
     }
     fn focused(&self) -> bool {
-        if let Some(editor) = &self.hud_editor {
-            return editor.tree.context().focused().is_some();
+        if self.hud_editor.is_some() || self.mods.is_some() {
+            return self.active_tree().context().focused().is_some();
         }
         self.tree.context().focused() == Some(BUTTON)
     }
     fn selected_text(&self) -> Option<String> {
-        if let Some(editor) = &self.hud_editor {
-            return editor.tree.focused_selected_text();
-        }
-        self.tree.focused_selected_text()
+        self.active_tree().focused_selected_text()
     }
     fn cut_selection(&mut self) -> bool {
-        if let Some(editor) = &mut self.hud_editor {
-            return editor.tree.dispatch(UiEvent::KeyDown {
-                key: Key::Cut,
-                shift: false,
-            });
-        }
-        self.tree.dispatch(UiEvent::KeyDown {
+        self.active_tree_mut().dispatch(UiEvent::KeyDown {
             key: Key::Cut,
             shift: false,
         })
     }
     fn narration(&self) -> String {
-        if let Some(editor) = &self.hud_editor {
-            return editor
-                .tree
+        if self.hud_editor.is_some() || self.mods.is_some() {
+            return self
+                .active_tree()
                 .focused_accessibility()
                 .map_or_else(String::new, |node| {
                     format!("{}. {}", node.label, node.value.unwrap_or_default())
@@ -3634,11 +3816,16 @@ impl Session {
     }
 
     fn poll_hud_event(&mut self) -> Option<String> {
+        if let Some(mods) = &mut self.mods {
+            return mods.poll();
+        }
         self.hud_editor.as_mut()?.poll()
     }
 
     fn component_bounds(&self, id: u64) -> Option<[f32; 4]> {
-        let bounds = if let Some(editor) = &self.hud_editor {
+        let bounds = if let Some(mods) = &self.mods {
+            mods.bounds(id)?
+        } else if let Some(editor) = &self.hud_editor {
             if id >= 2000 {
                 editor
                     .tree
@@ -3697,7 +3884,9 @@ impl Session {
     }
 
     fn pointer_move(&mut self, x: f32, y: f32) {
-        if let Some(editor) = &mut self.hud_editor {
+        if let Some(mods) = &mut self.mods {
+            mods.pointer_move(x, y);
+        } else if let Some(editor) = &mut self.hud_editor {
             editor.pointer_move(x, y);
         } else {
             self.tree.dispatch(UiEvent::PointerMoved {
@@ -3725,7 +3914,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    5
+    6
 }
 
 #[no_mangle]
@@ -3999,38 +4188,112 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     ranges: JIntArray<'_>,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let values = java_strings(&mut env, &rows);
-        let range_len = env.get_array_length(&ranges).unwrap_or(0).max(0) as usize;
-        let mut range_values = vec![0_i32; range_len];
-        let _ = env.get_int_array_region(&ranges, 0, &mut range_values);
-        let parsed = values
-            .chunks_exact(11)
-            .enumerate()
-            .map(|(index, fields)| {
-                let choices = fields[9]
-                    .split('\u{1f}')
-                    .filter(|choice| !choice.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                let at = index * 3;
-                HudSetting {
-                    key: fields[0].clone(),
-                    label: fields[1].clone(),
-                    kind: fields[2].clone(),
-                    value: fields[3].clone(),
-                    default: fields[4].clone(),
-                    choices,
-                    min: range_values.get(at).copied().unwrap_or(0) as f32,
-                    max: range_values.get(at + 1).copied().unwrap_or(100) as f32,
-                    step: range_values.get(at + 2).copied().unwrap_or(1).max(1) as f32,
-                    active: fields[10] == "true",
-                    unit: fields[6].clone(),
-                }
-            })
-            .collect::<Vec<_>>();
+        let parsed = HudSetting::parse(
+            &java_strings(&mut env, &rows),
+            &java_ints(&mut env, &ranges),
+        );
         let _ = with_session(id, |session| {
             if let Some(editor) = &mut session.hud_editor {
                 editor.set_settings(parsed);
+            } else if let Some(mods) = &mut session.mods {
+                mods.set_settings(parsed);
+            }
+        });
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCreateModsScreen(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+    palette: JIntArray<'_>,
+    text_measurer: JObject<'_>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let vm = env.get_java_vm().ok()?;
+        let callback = env.new_global_ref(text_measurer).ok()?;
+        let palette = java_ints(&mut env, &palette);
+        if palette.len() != PALETTE_LEN {
+            return None;
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        sessions().lock().ok()?.insert(
+            id,
+            Session::mods(
+                width as f32,
+                height as f32,
+                scale,
+                theme_from_palette(&palette),
+                Some(Arc::new(JniTextMeasurer { vm, callback })),
+            ),
+        );
+        Some(id)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Describes every feature: five strings (id, name, description, category, note) and three numbers (icon, state, widget) each.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetMods(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    strings: JObjectArray<'_>,
+    numbers: JIntArray<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let strings = java_strings(&mut env, &strings);
+        let numbers = java_ints(&mut env, &numbers);
+        if strings.len() / MOD_STRINGS != numbers.len() / MOD_NUMBERS {
+            return;
+        }
+        let parsed = ModEntry::parse(&strings, &numbers);
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.set_mods(parsed);
+            }
+        });
+    }));
+}
+
+/// Returns to a page of the Mods screen: a feature's index, -1 for the list, -2 for the appearance options.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsOpen(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    page: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.open_page(page);
+            }
+        })
+    }));
+}
+
+/// Follows a theme that changes while the Mods screen is open.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetPalette(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    palette: JIntArray<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let palette = java_ints(&mut env, &palette);
+        if palette.len() != PALETTE_LEN {
+            return;
+        }
+        with_session(id, |session| {
+            if let Some(mods) = &mut session.mods {
+                mods.set_theme(theme_from_palette(&palette));
             }
         });
     }));
@@ -4077,6 +4340,15 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     id: jlong,
 ) -> jint {
     with_session(id, |session| session.hud_popup()).unwrap_or(0)
+}
+
+fn java_ints(env: &mut JNIEnv<'_>, values: &JIntArray<'_>) -> Vec<i32> {
+    let length = env.get_array_length(values).unwrap_or(0).max(0) as usize;
+    let mut out = vec![0_i32; length];
+    match env.get_int_array_region(values, 0, &mut out) {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
+    }
 }
 
 fn java_strings(env: &mut JNIEnv<'_>, values: &JObjectArray<'_>) -> Vec<String> {
@@ -4622,6 +4894,8 @@ mod tests {
         let mut session = hud_session();
         let editor = session.hud_editor.as_mut().unwrap();
         editor.set_settings(vec![HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: "format".into(),
             label: "Format".into(),
             kind: "CHOICE".into(),
@@ -5641,6 +5915,8 @@ mod tests {
     fn hud_editor_hides_the_setting_control_while_settings_are_closed() {
         let mut editor = editor_with_fps(Some(0));
         editor.set_settings(vec![HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: "format".into(),
             label: "Format".into(),
             kind: "CHOICE".into(),
@@ -5668,6 +5944,8 @@ mod tests {
     #[test]
     fn hud_editor_settings_show_their_values_and_fit_the_panel() {
         let row = |key: &str, kind: &str, value: &str, active: bool| HudSetting {
+            hint: String::new(),
+            group: String::new(),
             key: key.into(),
             label: key.into(),
             kind: kind.into(),
@@ -5734,6 +6012,8 @@ mod tests {
         let row = |kind: &str, value: &str| HudSetting {
             key: "option".into(),
             label: "Option".into(),
+            hint: String::new(),
+            group: String::new(),
             kind: kind.into(),
             value: value.into(),
             default: value.into(),
@@ -5796,6 +6076,40 @@ mod tests {
                 .bounds();
             assert_eq!(hud_rect_overlap(panel, widget), 0.0, "{x}");
         }
+    }
+
+    #[test]
+    fn hud_editor_offers_layouts_and_undo() {
+        let mut editor = editor_with_fps(Some(0));
+        editor.activate(HUD_TOOLBAR_WIDGETS);
+        editor.activate(HUD_LAYOUTS);
+        assert_eq!(editor.visible_layouts.len(), 4);
+        editor.pending.clear();
+        let list = editor
+            .tree
+            .component::<VirtualList>(HUD_LIST)
+            .unwrap()
+            .bounds();
+        let use_row = |editor: &mut HudEditorState, row: f32| {
+            let (x, y) = (list.x + list.width - 20.0, list.y + 24.0 * row + 12.0);
+            editor.mouse(x, y, 0, true);
+            editor.mouse(x, y, 0, false);
+        };
+        use_row(&mut editor, 2.0);
+        assert_eq!(
+            editor.pending.drain(..).collect::<Vec<_>>(),
+            ["layout\tpvp"]
+        );
+        assert_eq!(editor.selected, None);
+        assert_eq!(editor.visible_layouts.len(), 5);
+        use_row(&mut editor, 4.0);
+        assert_eq!(
+            editor.pending.drain(..).collect::<Vec<_>>(),
+            ["layout\tundo"]
+        );
+        assert_eq!(editor.visible_layouts.len(), 4);
+        editor.activate(HUD_LAYOUTS_BACK);
+        assert_eq!(editor.visible_items, [0]);
     }
 
     #[test]

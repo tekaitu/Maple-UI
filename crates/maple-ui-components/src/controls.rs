@@ -89,7 +89,12 @@ pub(crate) fn place_popup(anchor: Rect, desired_height: f32, viewport: Size) -> 
     Rect::new(x, y, width, height)
 }
 
-fn ellipsize_text(text: &str, max_width: f32, style: TextStyle, context: &UiContext) -> String {
+pub(crate) fn ellipsize_text(
+    text: &str,
+    max_width: f32,
+    style: TextStyle,
+    context: &UiContext,
+) -> String {
     let ellipsis = "…";
     if context.measure_text(text, style).advance <= max_width {
         return text.to_owned();
@@ -687,6 +692,7 @@ struct Toggle {
     progress: Transition,
     kind: ToggleKind,
     size: ComponentSize,
+    label_hidden: bool,
 }
 impl Toggle {
     fn new(id: ComponentId, label: impl Into<String>, kind: ToggleKind) -> Self {
@@ -702,6 +708,7 @@ impl Toggle {
             progress: Transition::new(0.0),
             kind,
             size: ComponentSize::Standard,
+            label_hidden: false,
         }
     }
     fn set_checked(&mut self, checked: bool) {
@@ -835,9 +842,13 @@ impl Toggle {
                 painter.rounded_rect(
                     Rect::new(knob_x, track.y + 2.0, 12.0, 12.0),
                     6.0,
-                    Color(0xFFF5F5F5),
+                    // White would disappear on the pale track of a light theme.
+                    mix_color(theme.colors.muted, Color(0xFFF5F5F5), progress),
                     Color::TRANSPARENT,
                 );
+                if self.label_hidden {
+                    return;
+                }
                 draw_label(
                     painter,
                     &self.label,
@@ -874,6 +885,11 @@ macro_rules! toggle_component {
             }
             pub fn set_disabled(&mut self, disabled: bool) {
                 self.inner.set_disabled(disabled);
+            }
+            /// Keeps the label for narration only, where a row already shows it.
+            pub fn with_hidden_label(mut self) -> Self {
+                self.inner.label_hidden = true;
+                self
             }
             pub fn with_size(mut self, size: ComponentSize) -> Self {
                 self.inner = self.inner.with_size(size);
@@ -945,6 +961,7 @@ pub struct Slider {
     size: ComponentSize,
     step: Option<f32>,
     unit: Option<String>,
+    label_hidden: bool,
 }
 impl Slider {
     pub fn new(id: ComponentId, label: impl Into<String>, min: f32, max: f32, value: f32) -> Self {
@@ -968,6 +985,7 @@ impl Slider {
             size: ComponentSize::Standard,
             step: None,
             unit: None,
+            label_hidden: false,
         }
     }
     pub fn value(&self) -> f32 {
@@ -1003,6 +1021,11 @@ impl Slider {
         self.unit = Some(unit.into());
         self
     }
+    /// Keeps the label for narration only, where a row already shows it.
+    pub fn with_hidden_label(mut self) -> Self {
+        self.label_hidden = true;
+        self
+    }
     pub fn step(&self) -> Option<f32> {
         self.step
     }
@@ -1028,6 +1051,22 @@ impl Component for Slider {
     }
     fn focusable(&self) -> bool {
         !self.disabled
+    }
+    fn accessibility(&self) -> Option<AccessibilityNode> {
+        Some(AccessibilityNode {
+            id: self.id,
+            role: AccessibilityRole::Slider,
+            label: self.label.clone(),
+            value: Some(format!(
+                "{}{}",
+                (self.value * 100.0).round() / 100.0,
+                self.unit.as_deref().unwrap_or_default()
+            )),
+            hint: Some("Use the left and right arrow keys to change the value".into()),
+            enabled: !self.disabled,
+            selected: false,
+            expanded: false,
+        })
     }
     fn handle_event(&mut self, event: UiEvent, context: &UiContext) -> bool {
         match event {
@@ -1111,16 +1150,18 @@ impl Component for Slider {
             self.bounds.width,
             (self.bounds.height - 3.0).max(0.0),
         ));
-        painter.styled_text(
-            &self.label,
-            self.bounds.x,
-            self.bounds.y,
-            TextStyle::body().with_color(if self.disabled {
-                theme.colors.muted
-            } else {
-                theme.colors.text
-            }),
-        );
+        if !self.label_hidden {
+            painter.styled_text(
+                &self.label,
+                self.bounds.x,
+                self.bounds.y,
+                TextStyle::body().with_color(if self.disabled {
+                    theme.colors.muted
+                } else {
+                    theme.colors.text
+                }),
+            );
+        }
         painter.styled_text(
             shown,
             self.bounds.x + self.bounds.width,
@@ -1198,6 +1239,7 @@ pub struct Dropdown {
     size: ComponentSize,
     option_height: f32,
     progress: Transition,
+    label: String,
 }
 impl Dropdown {
     const MAX_ROWS: usize = 6;
@@ -1214,7 +1256,13 @@ impl Dropdown {
             size: ComponentSize::Standard,
             option_height: 22.0,
             progress: Transition::new(0.0),
+            label: "Selection".into(),
         }
+    }
+    /// What the choice is about, for narration.
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
     }
     pub fn selected_index(&self) -> usize {
         self.selected
@@ -1296,7 +1344,7 @@ impl Component for Dropdown {
         Some(AccessibilityNode {
             id: self.id,
             role: AccessibilityRole::List,
-            label: "Selection".into(),
+            label: self.label.clone(),
             value: self.selected().map(str::to_owned),
             hint: Some("Use arrow keys to change the selection".into()),
             enabled: !self.disabled,
