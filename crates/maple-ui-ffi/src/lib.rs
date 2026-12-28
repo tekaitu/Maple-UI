@@ -4209,9 +4209,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
             return None;
         }
         if action_id_values.iter().any(|value| *value <= 0)
-            || action_icon_values
-                .iter()
-                .any(|value| !(0..64).contains(value))
+            || action_icon_values.iter().any(|value| *value < 0)
         {
             return None;
         }
