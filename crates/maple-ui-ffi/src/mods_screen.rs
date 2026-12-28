@@ -151,6 +151,8 @@ pub(crate) struct ModsScreen {
     mods: Vec<ModEntry>,
     settings: Vec<HudSetting>,
     page: Page,
+    /// The page the host opened the screen at, where Escape closes it instead of going back to the list.
+    home: Option<Page>,
     category: String,
     favorites_only: bool,
     /// Width shared by the category tabs and the search field; zero in a narrow window, which has no tabs.
@@ -201,6 +203,7 @@ impl ModsScreen {
             mods: Vec::new(),
             settings: Vec::new(),
             page: Page::Mods,
+            home: None,
             category: String::new(),
             favorites_only: false,
             filter_room: 0.0,
@@ -267,16 +270,18 @@ impl ModsScreen {
     }
 
     /// Opens a page as if the player had: a feature's index, -1 for the list, -2 for the appearance options,
-    /// -3 for the profiles, -4 for the key binds.
+    /// -3 for the profiles, -4 for the key binds. The first one is where the screen starts.
     pub fn open_page(&mut self, page: i32) {
-        self.open(match usize::try_from(page) {
+        let page = match usize::try_from(page) {
             Ok(index) if index < self.mods.len() => Page::Mod(index),
             Err(_) if page == -2 => Page::Appearance,
             Err(_) if page == -3 => Page::Profiles,
             Err(_) if page == -4 => Page::Keys,
             Err(_) if page == -5 => Page::Waypoints,
             _ => Page::Mods,
-        });
+        };
+        self.home.get_or_insert(page);
+        self.open(page);
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -1321,7 +1326,7 @@ impl ModsScreen {
         self.after_input();
         if !handled && pressed && mapped == Key::Escape {
             handled = true;
-            if self.page != Page::Mods {
+            if self.page != Page::Mods && self.home != Some(self.page) {
                 self.open(Page::Mods);
             } else if !self.query.is_empty() {
                 if let Some(search) = self.tree.component_mut::<SearchField>(SEARCH) {
@@ -1532,6 +1537,18 @@ mod tests {
         assert_eq!(events(&mut screen), ["page\tmods"]);
         assert!(press(&mut screen, 256));
         assert_eq!(events(&mut screen), ["navigate\tdone"]);
+    }
+
+    #[test]
+    fn escape_closes_a_screen_that_started_at_a_page() {
+        let mut screen = screen();
+        screen.open_page(-5);
+        assert_eq!(events(&mut screen), ["page\twaypoints"]);
+        assert!(press(&mut screen, 256));
+        assert_eq!(events(&mut screen), ["navigate\tdone"]);
+        screen.open_page(-3);
+        assert!(press(&mut screen, 256));
+        assert_eq!(events(&mut screen), ["page\tprofiles", "page\tmods"]);
     }
 
     #[test]
