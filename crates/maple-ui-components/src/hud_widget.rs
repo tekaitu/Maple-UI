@@ -35,6 +35,8 @@ pub struct HudWidget {
     snap: Option<f32>,
     snap_targets: Vec<Rect>,
     snap_distance: f32,
+    /// Dragging follows the pointer exactly, ignoring grid and alignment.
+    free: bool,
     guide_x: Option<f32>,
     guide_y: Option<f32>,
 }
@@ -60,6 +62,7 @@ impl HudWidget {
             snap: None,
             snap_targets: Vec::new(),
             snap_distance: 5.0,
+            free: false,
             guide_x: None,
             guide_y: None,
         }
@@ -145,6 +148,11 @@ impl HudWidget {
         };
     }
 
+    /// Pauses all snapping while dragging, for example while a modifier key is held.
+    pub fn set_free_placement(&mut self, free: bool) {
+        self.free = free;
+    }
+
     pub fn guides(&self) -> (Option<f32>, Option<f32>) {
         (self.guide_x, self.guide_y)
     }
@@ -160,6 +168,7 @@ impl HudWidget {
 
     fn snap(&self, value: f32) -> f32 {
         self.snap
+            .filter(|_| !self.free)
             .map_or(value, |grid| (value / grid).round() * grid)
     }
 
@@ -170,7 +179,7 @@ impl HudWidget {
         viewport: f32,
         horizontal: bool,
     ) -> (f32, Option<f32>) {
-        if self.snap_distance <= 0.0 {
+        if self.free || self.snap_distance <= 0.0 {
             return (position, None);
         }
         let half = extent * 0.5;
@@ -313,6 +322,8 @@ impl Component for HudWidget {
             }
             UiEvent::PointerUp { button: 0, .. } if self.gesture != EditGesture::None => {
                 self.gesture = EditGesture::None;
+                self.guide_x = None;
+                self.guide_y = None;
                 true
             }
             UiEvent::PointerCancelled { button: 0 } if self.gesture != EditGesture::None => {
@@ -366,14 +377,18 @@ impl Component for HudWidget {
         if self.selected {
             let handle = self.handle_bounds();
             painter.rounded_rect(handle, 2.0, accent, context.theme().colors.text);
-            painter.styled_text(
-                &self.label,
-                self.bounds.x,
-                self.bounds.y - 14.0,
-                TextStyle::small()
-                    .with_color(context.theme().colors.text)
-                    .with_align(TextAlign::Left),
-            );
+            // At the top edge the name would be cut in half, and the toolbar needs the other sides.
+            let label_y = self.bounds.y - 14.0;
+            if label_y >= 0.0 {
+                painter.styled_text(
+                    &self.label,
+                    self.bounds.x,
+                    label_y,
+                    TextStyle::small()
+                        .with_color(context.theme().colors.text)
+                        .with_align(TextAlign::Left),
+                );
+            }
         }
         if let Some(x) = self.guide_x {
             painter.rounded_rect(

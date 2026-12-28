@@ -79,6 +79,12 @@ impl Panel {
         self
     }
 
+    /// Distance from the panel's top edge to its title.
+    pub fn with_title_y(mut self, title_y: f32) -> Self {
+        self.title_y = Some(title_y.max(0.0));
+        self
+    }
+
     /// Uses a compact section heading and explicit title/divider offsets for dense dashboard panels.
     pub fn with_section_heading(mut self, style: TextStyle, title_y: f32, divider_y: f32) -> Self {
         self.title_style = Some(style);

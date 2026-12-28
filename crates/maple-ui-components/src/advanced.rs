@@ -330,6 +330,7 @@ pub struct ColorPicker {
     editing_hex: bool,
     hex_draft: String,
     invalid_hex: bool,
+    opaque: bool,
 }
 
 impl ColorPicker {
@@ -348,14 +349,28 @@ impl ColorPicker {
             editing_hex: false,
             hex_draft: color_hex(color),
             invalid_hex: false,
+            opaque: false,
         }
+    }
+    /// Picks colors without transparency, written as `#RRGGBB`.
+    pub fn opaque(mut self) -> Self {
+        self.opaque = true;
+        self.set_color(Color(self.color().0 | 0xFF00_0000));
+        self
+    }
+    fn code(&self, color: Color) -> String {
+        let mut code = color_hex(color);
+        if self.opaque {
+            code.truncate(7);
+        }
+        code
     }
     pub fn color(&self) -> Color {
         hsva_to_rgba(self.hue, self.saturation, self.value, self.alpha)
     }
     pub fn set_color(&mut self, color: Color) {
         (self.hue, self.saturation, self.value, self.alpha) = rgba_to_hsva(color);
-        self.hex_draft = color_hex(color);
+        self.hex_draft = self.code(color);
         self.invalid_hex = false;
     }
     pub fn set_disabled(&mut self, disabled: bool) {
@@ -366,13 +381,15 @@ impl ColorPicker {
         }
     }
     pub fn hex_value(&self) -> String {
-        color_hex(self.color())
+        self.code(self.color())
     }
     fn regions(&self) -> (Rect, Rect, Rect, Rect) {
         let pad = 8.0;
         let field_h = 22.0;
         let gap = 7.0;
-        let top_h = (self.bounds.height - pad * 2.0 - field_h - gap * 2.0).max(24.0);
+        // Without an alpha strip the space goes to the color field.
+        let strip = if self.opaque { 0.0 } else { gap };
+        let top_h = (self.bounds.height - pad * 2.0 - field_h - gap - strip).max(24.0);
         let hue_w = 12.0;
         let sv_w = (self.bounds.width - pad * 2.0 - hue_w - gap).max(32.0);
         let sv = Rect::new(self.bounds.x + pad, self.bounds.y + pad, sv_w, top_h);
@@ -381,11 +398,11 @@ impl ColorPicker {
             self.bounds.x + pad,
             sv.y + top_h + gap,
             self.bounds.width - pad * 2.0,
-            7.0,
+            strip,
         );
         let hex = Rect::new(
             self.bounds.x + pad,
-            alpha.y + 11.0,
+            alpha.y + if self.opaque { 0.0 } else { 11.0 },
             self.bounds.width - pad * 2.0,
             field_h,
         );
@@ -404,7 +421,7 @@ impl ColorPicker {
             }
             None => {}
         }
-        self.hex_draft = color_hex(self.color());
+        self.hex_draft = self.code(self.color());
     }
     fn commit_hex(&mut self) -> bool {
         let parsed = parse_hex_color(&self.hex_draft, self.alpha);
@@ -490,7 +507,7 @@ impl Component for ColorPicker {
                     .chars()
                     .filter(|ch| ch.is_ascii_hexdigit() || *ch == '#')
                 {
-                    if self.hex_draft.len() < 9 {
+                    if self.hex_draft.len() < if self.opaque { 7 } else { 9 } {
                         self.hex_draft.push(ch.to_ascii_uppercase());
                     }
                 }
@@ -594,26 +611,28 @@ impl Component for ColorPicker {
             Color::TRANSPARENT,
             theme.colors.text,
         );
-        painter.rounded_rect(alpha, 3.0, Color(0xFF35_3940), Color::TRANSPARENT);
-        painter.linear_gradient(
-            alpha,
-            &[
-                GradientStop::new(0.0, Color(self.color().0 & 0x00FF_FFFF)),
-                GradientStop::new(1.0, self.color()),
-            ],
-            GradientAxis::Horizontal,
-        );
-        painter.rounded_rect(
-            Rect::new(
-                alpha.x + self.alpha * alpha.width - 2.0,
-                alpha.y - 2.0,
-                4.0,
-                alpha.height + 4.0,
-            ),
-            2.0,
-            theme.colors.text,
-            Color::TRANSPARENT,
-        );
+        if !self.opaque {
+            painter.rounded_rect(alpha, 3.0, Color(0xFF35_3940), Color::TRANSPARENT);
+            painter.linear_gradient(
+                alpha,
+                &[
+                    GradientStop::new(0.0, Color(self.color().0 & 0x00FF_FFFF)),
+                    GradientStop::new(1.0, self.color()),
+                ],
+                GradientAxis::Horizontal,
+            );
+            painter.rounded_rect(
+                Rect::new(
+                    alpha.x + self.alpha * alpha.width - 2.0,
+                    alpha.y - 2.0,
+                    4.0,
+                    alpha.height + 4.0,
+                ),
+                2.0,
+                theme.colors.text,
+                Color::TRANSPARENT,
+            );
+        }
         painter.rounded_rect(
             hex,
             4.0,
@@ -646,7 +665,11 @@ impl Component for ColorPicker {
             if self.invalid_hex {
                 "Invalid"
             } else {
-                "HEX · RGBA"
+                if self.opaque {
+                    "HEX"
+                } else {
+                    "HEX · RGBA"
+                }
             },
             hex.x + hex.width - 7.0,
             hex.y + 5.0,
@@ -1844,12 +1867,27 @@ impl Component for ExpandableSection {
     }
 }
 
+/// What a list row shows on its right side.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowContent {
+    Text(String),
+    Swatch(Color),
+}
+
+/// The current value of a list row; an inactive row has no effect right now and is drawn muted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowValue {
+    pub content: RowContent,
+    pub active: bool,
+}
+
 /// Large, lazy-painted list. Only rows inside its viewport produce paint commands.
 pub struct VirtualList {
     id: ComponentId,
     bounds: Rect,
     items: Vec<String>,
     actions: Vec<Option<String>>,
+    values: Vec<RowValue>,
     action_pressed: Option<usize>,
     action_activations: u32,
     selected: usize,
@@ -1865,6 +1903,7 @@ impl VirtualList {
             bounds: Rect::default(),
             items: items.into_iter().map(Into::into).collect(),
             actions: Vec::new(),
+            values: Vec::new(),
             action_pressed: None,
             action_activations: 0,
             selected: 0,
@@ -1897,6 +1936,7 @@ impl VirtualList {
     pub fn set_items(&mut self, items: impl IntoIterator<Item = impl Into<String>>) {
         self.items = items.into_iter().map(Into::into).collect();
         self.actions.clear();
+        self.values.clear();
         self.action_pressed = None;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
         self.scroll = self
@@ -1913,11 +1953,18 @@ impl VirtualList {
         self.actions = actions.into_iter().collect();
         self.actions.resize(self.items.len(), None);
         self.actions.truncate(self.items.len());
+        self.values.clear();
         self.action_pressed = None;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
         self.scroll = self
             .scroll
             .min(self.items.len().saturating_sub(self.visible()));
+    }
+    /// Replaces rows that each show a value on the right, such as the options of a widget.
+    pub fn set_value_items(&mut self, rows: impl IntoIterator<Item = (String, RowValue)>) {
+        let (items, values): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        self.set_items(items);
+        self.values = values;
     }
     pub fn action_activations(&self) -> u32 {
         self.action_activations
@@ -1941,6 +1988,8 @@ impl VirtualList {
         } else if self.selected >= self.scroll + visible {
             self.scroll = self.selected + 1 - visible
         }
+        // A list that grew has no reason to stay scrolled past its end.
+        self.scroll = self.scroll.min(self.items.len().saturating_sub(visible));
     }
 }
 impl Component for VirtualList {
@@ -2087,11 +2136,15 @@ impl Component for VirtualList {
                 p.rounded_rect(row, 3.0, t.colors.selected, Color::TRANSPARENT)
             }
             let action = self.actions.get(i).and_then(Option::as_deref);
-            let text_right = if action.is_some() {
-                row.x + row.width - 66.0
-            } else {
-                row.x + row.width - 6.0
-            };
+            let value = self.values.get(i);
+            let muted = self.disabled || value.is_some_and(|value| !value.active);
+            let text_right = row.x + row.width
+                - match value.map(|value| &value.content) {
+                    _ if action.is_some() => 66.0,
+                    Some(RowContent::Text(_)) => row.width * 0.42,
+                    Some(RowContent::Swatch(_)) => 30.0,
+                    None => 6.0,
+                };
             p.push_clip(Rect::new(
                 row.x + 6.0,
                 row.y,
@@ -2103,14 +2156,42 @@ impl Component for VirtualList {
                 &self.items[i],
                 row.x + 8.0,
                 row.y + (row.height - 11.0) / 2.0,
-                if self.disabled {
-                    t.colors.muted
-                } else {
-                    t.colors.text
-                },
+                if muted { t.colors.muted } else { t.colors.text },
                 TextAlign::Left,
             );
             p.pop_clip();
+            match value.map(|value| &value.content) {
+                Some(RowContent::Text(text)) => {
+                    let area = Rect::new(
+                        text_right + 4.0,
+                        row.y,
+                        row.x + row.width - text_right - 4.0,
+                        row.height,
+                    );
+                    p.push_clip(area);
+                    draw_label(
+                        p,
+                        text,
+                        row.x + row.width - 8.0,
+                        row.y + (row.height - 11.0) / 2.0,
+                        t.colors.muted,
+                        TextAlign::Right,
+                    );
+                    p.pop_clip();
+                }
+                Some(RowContent::Swatch(color)) => p.rounded_rect(
+                    Rect::new(
+                        row.x + row.width - 24.0,
+                        row.y + (row.height - 12.0) / 2.0,
+                        16.0,
+                        12.0,
+                    ),
+                    3.0,
+                    *color,
+                    t.colors.muted,
+                ),
+                None => {}
+            }
             if let Some(action) = action {
                 let action_rect = Rect::new(
                     row.x + row.width - 62.0,

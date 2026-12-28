@@ -17,9 +17,10 @@ use maple_ui_components::{
     ActionCard, Breadcrumbs, Button, ButtonStyle, Checkbox, ColorPicker, Container, ContextMenu,
     Dialog, DialogAction, Divider, Dropdown, EmptyState, ExpandableSection, HudWidget,
     HudWidgetRow, Icon, IconButton, Image, InfoRow, KeyChord, KeybindCapture, LoadingIndicator,
-    NavigationItem, NavigationList, Panel, ProgressBar, RadioGroup, ScrollList, SearchField,
-    SearchableDropdown, SearchableMultiSelect, SectionHeader, SegmentedControl, SelectionRow,
-    Slider, StatusLabel, Switch, Tabs, TextField, ToastCenter, ToastTone, Tooltip, VirtualList,
+    NavigationItem, NavigationList, Panel, ProgressBar, RadioGroup, RowContent, RowValue,
+    ScrollList, SearchField, SearchableDropdown, SearchableMultiSelect, SectionHeader,
+    SegmentedControl, SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField, ToastCenter,
+    ToastTone, Tooltip, VirtualList,
 };
 use maple_ui_core::{
     website_tokens, Align, Component, ComponentId, ComponentSize, ContainerLayout, Dimension,
@@ -284,13 +285,23 @@ struct HudEditorItem {
 
 /// Production HUD editor state. Minecraft owns widget contents and configuration writes;
 /// the framework owns the editor tree, all hit testing, controls, layout and preview frames.
+/// Screens the host can open from the HUD editor toolbar. Buttons for the others are left out.
+const HUD_FEATURE_SETTINGS: u32 = 1;
+const HUD_FEATURE_SOCIAL: u32 = 2;
+const HUD_FEATURE_COSMETICS: u32 = 4;
+#[cfg(test)]
+const HUD_FEATURES_ALL: u32 = HUD_FEATURE_SETTINGS | HUD_FEATURE_SOCIAL | HUD_FEATURE_COSMETICS;
+
 struct HudEditorState {
+    features: u32,
     tree: UiTree,
     commands: CommandBuffer,
     items: Vec<HudEditorItem>,
     selected: Option<usize>,
     list_open: bool,
     settings_open: bool,
+    /// The options are on the left because the widget they belong to is on the right.
+    settings_left: bool,
     search: String,
     visible_items: Vec<usize>,
     last_list_selection: Option<usize>,
@@ -307,6 +318,7 @@ struct HudEditorState {
     setting_choices: Vec<Vec<String>>,
     setting_ranges: Vec<(f32, f32, f32)>,
     setting_active: Vec<bool>,
+    setting_units: Vec<String>,
     selected_setting: usize,
     last_setting_value: Option<String>,
     manual_pointer_capture: Option<usize>,
@@ -315,6 +327,7 @@ struct HudEditorState {
 }
 
 impl HudEditorState {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         width: f32,
         height: f32,
@@ -322,6 +335,7 @@ impl HudEditorState {
         theme: Theme,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
+        features: u32,
         text_measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
         let mut tree = UiTree::new(width, height, scale);
@@ -330,6 +344,7 @@ impl HudEditorState {
             tree.set_text_measurer(text_measurer);
         }
         let mut state = Self {
+            features,
             tree,
             commands: CommandBuffer::new(),
             last_bounds: items.iter().map(|item| item.bounds).collect(),
@@ -337,6 +352,7 @@ impl HudEditorState {
             selected,
             list_open: false,
             settings_open: false,
+            settings_left: false,
             search: String::new(),
             visible_items: Vec::new(),
             last_list_selection: None,
@@ -352,6 +368,7 @@ impl HudEditorState {
             setting_choices: Vec::new(),
             setting_ranges: Vec::new(),
             setting_active: Vec::new(),
+            setting_units: Vec::new(),
             selected_setting: 0,
             last_setting_value: None,
             manual_pointer_capture: None,
@@ -401,22 +418,36 @@ impl HudEditorState {
                 .with_backdrop_blur(4.0),
         );
         self.add(Panel::new(HUD_ACTION_PANEL, "").with_shadow_spread(6.0));
-        self.add(Panel::new(HUD_LIST_PANEL, "WIDGETS").with_backdrop_blur(4.0));
-        self.add(Panel::new(HUD_SETTINGS_PANEL, "WIDGET SETTINGS").with_backdrop_blur(4.0));
-        self.add(Button::new(HUD_TOOLBAR_SETTINGS, "Settings").with_style(ButtonStyle::Subtle));
+        self.add(
+            Panel::new(HUD_LIST_PANEL, "WIDGETS")
+                .with_title_y(7.0)
+                .with_backdrop_blur(4.0),
+        );
+        self.add(
+            Panel::new(HUD_SETTINGS_PANEL, "WIDGET SETTINGS")
+                .with_title_y(7.0)
+                .with_backdrop_blur(4.0),
+        );
+        if self.features & HUD_FEATURE_SETTINGS != 0 {
+            self.add(Button::new(HUD_TOOLBAR_SETTINGS, "Settings").with_style(ButtonStyle::Subtle));
+        }
         self.add(Button::new(HUD_TOOLBAR_WIDGETS, "Widgets").with_style(ButtonStyle::Tonal));
-        self.add(
-            Button::new(HUD_TOOLBAR_SOCIAL, "Friends")
-                .with_atlas_icon(ICON_CHAT)
-                .with_atlas_icon_extent(10.0)
-                .with_style(ButtonStyle::Subtle),
-        );
-        self.add(
-            Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics")
-                .with_atlas_icon(ICON_COSMETICS)
-                .with_atlas_icon_extent(10.0)
-                .with_style(ButtonStyle::Subtle),
-        );
+        if self.features & HUD_FEATURE_SOCIAL != 0 {
+            self.add(
+                Button::new(HUD_TOOLBAR_SOCIAL, "Friends")
+                    .with_atlas_icon(ICON_CHAT)
+                    .with_atlas_icon_extent(10.0)
+                    .with_style(ButtonStyle::Subtle),
+            );
+        }
+        if self.features & HUD_FEATURE_COSMETICS != 0 {
+            self.add(
+                Button::new(HUD_TOOLBAR_COSMETICS, "Cosmetics")
+                    .with_atlas_icon(ICON_COSMETICS)
+                    .with_atlas_icon_extent(10.0)
+                    .with_style(ButtonStyle::Subtle),
+            );
+        }
         self.add(Button::new(HUD_TOOLBAR_DONE, "Done").with_style(ButtonStyle::Primary));
         self.add(
             Button::new(HUD_ACTION_CUSTOMIZE, "Widget settings")
@@ -455,7 +486,7 @@ impl HudEditorState {
         );
         self.add(SearchField::search(HUD_SEARCH, "Filter widgets"));
         self.add(VirtualList::new(HUD_LIST, std::iter::empty::<String>()));
-        self.add(Button::new(HUD_RESTORE, "Remove / restore").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_RESTORE, "Add / remove").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_RESET_POSITION, "Reset position").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_RESET_OPTIONS, "Reset options").with_style(ButtonStyle::Subtle));
         self.add(VirtualList::new(
@@ -480,10 +511,48 @@ impl HudEditorState {
         let compact_margin = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_SIDE_MARGIN;
         let minimum_width = 56.0;
         let available_width = (width - compact_margin * 2.0).max(minimum_width);
-        let panel_width = if compact {
-            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_WIDTH.min(available_width)
+        let button_widths = if compact {
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_COMPACT_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_COMPACT_WIDTH,
+            ]
         } else {
-            website_tokens::MINECRAFT_HUD_EDITOR_DOCK_WIDTH
+            [
+                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
+                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_WIDTH,
+            ]
+        };
+        let gap = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_GAP;
+        let toolbar_buttons = [
+            HUD_TOOLBAR_SETTINGS,
+            HUD_TOOLBAR_WIDGETS,
+            HUD_TOOLBAR_SOCIAL,
+            HUD_TOOLBAR_COSMETICS,
+            HUD_TOOLBAR_DONE,
+        ];
+        let (present, missing): (Vec<_>, Vec<_>) = toolbar_buttons
+            .into_iter()
+            .zip(button_widths)
+            .partition(|(id, _)| self.tree.component::<Button>(*id).is_some());
+        // Without the borderless Settings button the mark needs its breathing room from somewhere else.
+        let mark_gap = if missing.iter().any(|(id, _)| *id == HUD_TOOLBAR_SETTINGS) {
+            gap
+        } else {
+            0.0
+        };
+        let missing_width: f32 =
+            missing.iter().map(|(_, width)| width + gap).sum::<f32>() - mark_gap;
+        let panel_width = if compact {
+            (website_tokens::MINECRAFT_HUD_EDITOR_DOCK_COMPACT_WIDTH - missing_width)
+                .min(available_width)
+        } else {
+            (website_tokens::MINECRAFT_HUD_EDITOR_DOCK_WIDTH - missing_width)
                 .min((width - margin * 2.0).max(minimum_width))
         };
         let panel_x = ((width - panel_width) * 0.5).max(compact_margin);
@@ -514,35 +583,10 @@ impl HudEditorState {
             HUD_TOOLBAR_PANEL,
             Rect::new(panel_x, bar_y, panel_width, panel_height),
         );
-        let button_widths = if compact {
-            [
-                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_COMPACT_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_COMPACT_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_COMPACT_WIDTH,
-            ]
-        } else {
-            [
-                website_tokens::MINECRAFT_HUD_EDITOR_SETTINGS_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_WIDGETS_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_ICON_BUTTON_WIDTH,
-                website_tokens::MINECRAFT_HUD_EDITOR_DONE_BUTTON_WIDTH,
-            ]
-        };
-        let gap = website_tokens::MINECRAFT_HUD_EDITOR_DOCK_BUTTON_GAP;
-        let labels = [
-            HUD_TOOLBAR_SETTINGS,
-            HUD_TOOLBAR_WIDGETS,
-            HUD_TOOLBAR_SOCIAL,
-            HUD_TOOLBAR_COSMETICS,
-            HUD_TOOLBAR_DONE,
-        ];
-        let mut x = panel_x + website_tokens::MINECRAFT_HUD_EDITOR_DOCK_CONTENT_INSET;
+        let mut x = panel_x + website_tokens::MINECRAFT_HUD_EDITOR_DOCK_CONTENT_INSET + mark_gap;
         let button_y = bar_y + (panel_height - button_height) * 0.5;
         let palette = self.tree.context().theme().colors;
-        for (id, button_width) in labels.into_iter().zip(button_widths) {
+        for (id, button_width) in present {
             self.tree
                 .set_bounds(id, Rect::new(x, button_y, button_width, button_height));
             if id == HUD_TOOLBAR_SOCIAL || id == HUD_TOOLBAR_COSMETICS {
@@ -573,8 +617,22 @@ impl HudEditorState {
         }
         let hidden = Rect::new(-10000.0, -10000.0, 0.0, 0.0);
         let popup_w = 218.0_f32.min((width - 16.0).max(140.0));
-        let popup_h = (height - 64.0).clamp(164.0, 284.0);
-        let popup_x = (width - popup_w - 8.0).max(8.0);
+        let on_left = self.settings_open && self.settings_left;
+        let popup_x = if on_left {
+            8.0
+        } else {
+            (width - popup_w - 8.0).max(8.0)
+        };
+        let mut popup_h = (height - 64.0).clamp(164.0, 284.0);
+        let above_dock = bar_y - 8.0 - 54.0;
+        if bar_y == bottom_y
+            && panel_x + panel_width > popup_x
+            && popup_x + popup_w > panel_x
+            && above_dock >= 164.0
+        {
+            // Otherwise the panel would cover the Done button.
+            popup_h = popup_h.min(above_dock);
+        }
         let popup_y = 54.0_f32.min((height - popup_h - 8.0).max(8.0));
         if self.list_open {
             self.tree.set_bounds(
@@ -715,15 +773,6 @@ impl HudEditorState {
                 Rect::new(popup_x, popup_y, popup_w, popup_h),
             );
             self.tree.set_bounds(
-                HUD_SETTINGS_LIST,
-                Rect::new(
-                    popup_x + 10.0,
-                    popup_y + 34.0,
-                    popup_w - 20.0,
-                    72.0_f32.min((popup_h - 116.0).max(36.0)),
-                ),
-            );
-            self.tree.set_bounds(
                 HUD_RESET_POSITION,
                 Rect::new(
                     popup_x + 10.0,
@@ -768,22 +817,57 @@ impl HudEditorState {
             .set_bounds(Rect::new(0.0, 0.0, width, height));
     }
 
+    /// Stacks the options, the control for the chosen one and the reset buttons, giving the options all the room that is left.
     fn position_setting_control(&mut self, popup_x: f32, popup_y: f32, popup_w: f32, popup_h: f32) {
+        const LIST_TOP: f32 = 34.0;
+        const RESET: f32 = 42.0;
+        const ROW: f32 = 24.0;
         let is_color = self
             .setting_kinds
             .get(self.selected_setting)
             .is_some_and(|kind| kind == "COLOR");
-        let bounds = if is_color {
+        let room = popup_h - LIST_TOP - 8.0 - RESET;
+        let control_h = if is_color {
+            (room - ROW * 2.0).clamp(76.0, 104.0)
+        } else {
+            28.0
+        };
+        let rows = ((room - control_h) / ROW).floor().max(1.0);
+        let shown = rows.min(self.settings_labels.len().max(1) as f32);
+        let list_bounds = Rect::new(
+            popup_x + 10.0,
+            popup_y + LIST_TOP,
+            popup_w - 20.0,
+            shown * ROW,
+        );
+        if let Some(list) = self.tree.component_mut::<VirtualList>(HUD_SETTINGS_LIST) {
+            // Only when the room changes, so scrolling the list by hand is not undone.
+            if list.bounds() != list_bounds {
+                list.set_bounds(list_bounds);
+                list.set_selected(self.selected_setting);
+            }
+        }
+        self.tree.set_bounds(
+            HUD_SETTINGS_CONTROL,
             Rect::new(
                 popup_x + 10.0,
-                popup_y + 96.0,
+                popup_y + LIST_TOP + shown * ROW + 8.0,
                 popup_w - 20.0,
-                (popup_h - 140.0).max(36.0),
-            )
-        } else {
-            Rect::new(popup_x + 10.0, popup_y + 126.0, popup_w - 20.0, 28.0)
-        };
-        self.tree.set_bounds(HUD_SETTINGS_CONTROL, bounds);
+                control_h,
+            ),
+        );
+    }
+
+    /// While Alt is held, widgets follow the pointer exactly instead of snapping.
+    fn set_free_placement(&mut self, free: bool) {
+        for index in 0..self.items.len() {
+            if let Some(widget) = self
+                .tree
+                .component_mut::<HudWidget>(ComponentId(2000 + index as u64))
+            {
+                widget.set_free_placement(free);
+            }
+        }
     }
 
     fn refresh_widget_list(&mut self) {
@@ -805,9 +889,8 @@ impl HudEditorState {
             .map(|i| {
                 let item = &self.items[*i];
                 format!(
-                    "{}{}{}",
+                    "{}{}",
                     item.label,
-                    if item.removed { " · Removed" } else { "" },
                     if !item.enabled && !item.removed {
                         " · Off"
                     } else {
@@ -821,7 +904,7 @@ impl HudEditorState {
             .iter()
             .map(|index| {
                 Some(if self.items[*index].removed {
-                    "Restore".to_owned()
+                    "Add".to_owned()
                 } else {
                     "Remove".to_owned()
                 })
@@ -830,8 +913,13 @@ impl HudEditorState {
         if let Some(list) = self.tree.component_mut::<VirtualList>(HUD_LIST) {
             list.set_action_items(labels, actions);
             self.last_list_action = list.action_activations();
+            // Filtering must not change which widget is being edited, so follow it instead of selecting the first match.
+            let row = self
+                .selected
+                .and_then(|index| self.visible_items.iter().position(|item| *item == index));
+            list.set_selected(row.unwrap_or(0));
+            self.last_list_selection = list.selected_index();
         }
-        self.last_list_selection = None;
     }
 
     fn sync_selection(&mut self) {
@@ -845,9 +933,19 @@ impl HudEditorState {
         }
     }
 
+    /// Keeps the options off the widget they change. Decided when they open, so that dragging does not move the panel.
+    fn choose_settings_side(&mut self) {
+        let middle = self.tree.context().viewport().width * 0.5;
+        self.settings_left = self
+            .selected
+            .and_then(|index| self.items.get(index))
+            .is_some_and(|item| item.bounds.x + item.bounds.width * 0.5 > middle);
+    }
+
     fn open_settings(&mut self) {
         self.settings_open = true;
         self.list_open = false;
+        self.choose_settings_side();
         if let Some(index) = self.selected {
             self.pending.push_back(format!("select\t{index}"));
         }
@@ -863,20 +961,10 @@ impl HudEditorState {
         self.setting_choices = rows.iter().map(|s| s.choices.clone()).collect();
         self.setting_ranges = rows.iter().map(|s| (s.min, s.max, s.step)).collect();
         self.setting_active = rows.iter().map(|s| s.active).collect();
+        self.setting_units = rows.iter().map(|s| s.unit.clone()).collect();
         self.selected_setting = self.selected_setting.min(rows.len().saturating_sub(1));
         if let Some(list) = self.tree.component_mut::<VirtualList>(HUD_SETTINGS_LIST) {
-            list.set_items(
-                self.settings_labels
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        if self.setting_active[index] {
-                            label.clone()
-                        } else {
-                            format!("{label} · Disabled")
-                        }
-                    }),
-            );
+            list.set_value_items(rows.iter().map(|s| (s.label.clone(), s.row_value())));
             list.set_selected(self.selected_setting);
         }
         let next_key = self.settings_keys.get(self.selected_setting).cloned();
@@ -977,13 +1065,14 @@ impl HudEditorState {
                 let mut control =
                     Slider::new(HUD_SETTINGS_CONTROL, label, minimum, maximum, number)
                         .with_step(step)
+                        .with_unit(self.setting_units[i].clone())
                         .with_size(ComponentSize::Compact);
                 control.set_disabled(!self.setting_active[i]);
                 self.add(control);
             }
             "COLOR" => {
                 let color = parse_maple_color(&value);
-                let mut control = ColorPicker::new(HUD_SETTINGS_CONTROL, color);
+                let mut control = ColorPicker::new(HUD_SETTINGS_CONTROL, color).opaque();
                 control.set_disabled(!self.setting_active[i]);
                 self.add(control);
             }
@@ -993,11 +1082,9 @@ impl HudEditorState {
             }
         }
         self.last_setting_value = Some(value);
-        if self.settings_open {
-            let width = self.tree.context().viewport().width;
-            let height = self.tree.context().viewport().height;
-            self.layout(width, height);
-        }
+        // Also while the panel is closed: a new control starts at the screen's corner until it is placed.
+        let viewport = self.tree.context().viewport();
+        self.layout(viewport.width, viewport.height);
     }
 
     fn setting_value(&self) -> Option<String> {
@@ -1184,6 +1271,8 @@ impl HudEditorState {
                     position: point,
                     button,
                 });
+                // Escape, the arrow keys and Enter belong to the menu while it is open.
+                self.tree.focus_component(HUD_CONTEXT_MENU);
                 self.layout(viewport.width, viewport.height);
                 self.after_input(handled);
                 return true;
@@ -1200,6 +1289,16 @@ impl HudEditorState {
                 button,
             }
         });
+        if pressed && button == 0 && self.list_open {
+            let in_list = self
+                .tree
+                .component::<VirtualList>(HUD_LIST)
+                .is_some_and(|list| list.bounds().contains(point));
+            if in_list {
+                // A click selects its row even when that row was already highlighted.
+                self.last_list_selection = None;
+            }
+        }
         let handled = if pressed && button == 0 && !handled {
             let index = self
                 .items
@@ -1264,6 +1363,11 @@ impl HudEditorState {
     }
 
     fn key(&mut self, key: u32, pressed: bool, modifiers: Modifiers) -> bool {
+        // Also ends when another key shows Alt is up, because switching windows can swallow the release.
+        self.set_free_placement(match key {
+            KEY_LEFT_ALT | KEY_RIGHT_ALT => pressed,
+            _ => modifiers.alt,
+        });
         if self.resize_dialog.is_open() {
             self.resize_dialog.handle_event(
                 if pressed {
@@ -1320,9 +1424,27 @@ impl HudEditorState {
                 UiEvent::KeyUp { key: mapped }
             });
             self.after_input(handled);
-            return handled;
+            let closed = self
+                .tree
+                .component::<ContextMenu>(HUD_CONTEXT_MENU)
+                .is_some_and(|menu| !menu.is_open());
+            if let Some(index) = self.selected.filter(|_| closed && !self.settings_open) {
+                self.tree.focus_component(ComponentId(2000 + index as u64));
+            }
+            return true;
         }
         if pressed && mapped == Key::Escape {
+            // An open list of choices closes before the panel it belongs to.
+            if self
+                .tree
+                .component::<Dropdown>(HUD_SETTINGS_CONTROL)
+                .is_some_and(Dropdown::is_open)
+            {
+                return self.tree.dispatch(UiEvent::KeyDown {
+                    key: Key::Escape,
+                    shift: false,
+                });
+            }
             if self.settings_open {
                 self.settings_open = false;
                 self.layout(
@@ -1526,6 +1648,8 @@ impl HudEditorState {
                 if self.list_open {
                     self.refresh_widget_list();
                 }
+                let viewport = self.tree.context().viewport();
+                self.layout(viewport.width, viewport.height);
             }
             HUD_TOOLBAR_SOCIAL => self.pending.push_back("navigate\tsocial".into()),
             HUD_TOOLBAR_COSMETICS => self.pending.push_back("navigate\tcosmetics".into()),
@@ -1632,7 +1756,8 @@ impl HudEditorState {
         self.selected = Some(index);
         self.pending.push_back(format!("select\t{index}"));
         self.sync_selection();
-        if !self.items[index].removed {
+        // While a panel is open its search box or list keeps the keyboard.
+        if !self.items[index].removed && !self.list_open && !self.settings_open {
             self.tree.focus_component(ComponentId(2000 + index as u64));
         }
         self.layout(
@@ -1656,6 +1781,7 @@ impl HudEditorState {
                 max: self.setting_ranges[i].1,
                 step: self.setting_ranges[i].2,
                 active: self.setting_active[i],
+                unit: self.setting_units[i].clone(),
             })
             .collect()
     }
@@ -1692,6 +1818,9 @@ impl HudEditorState {
     }
 }
 
+const KEY_LEFT_ALT: u32 = 342;
+const KEY_RIGHT_ALT: u32 = 346;
+
 struct HudSetting {
     key: String,
     label: String,
@@ -1703,6 +1832,23 @@ struct HudSetting {
     max: f32,
     step: f32,
     active: bool,
+    unit: String,
+}
+
+impl HudSetting {
+    fn row_value(&self) -> RowValue {
+        let content = match self.kind.as_str() {
+            "TOGGLE" if self.value.eq_ignore_ascii_case("true") => RowContent::Text("On".into()),
+            "TOGGLE" => RowContent::Text("Off".into()),
+            "COLOR" => RowContent::Swatch(parse_maple_color(&self.value)),
+            "SLIDER" => RowContent::Text(format!("{}{}", self.value, self.unit)),
+            _ => RowContent::Text(self.value.clone()),
+        };
+        RowValue {
+            content,
+            active: self.active,
+        }
+    }
 }
 
 fn hud_rect_overlap(a: Rect, b: Rect) -> f32 {
@@ -2601,6 +2747,7 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hud_editor(
         width: f32,
         height: f32,
@@ -2609,6 +2756,7 @@ impl Session {
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         items: Vec<HudEditorItem>,
         selected: Option<usize>,
+        features: u32,
     ) -> Self {
         let mut tree = UiTree::new(width, height, scale);
         if let Some(measurer) = text_measurer.clone() {
@@ -2635,6 +2783,7 @@ impl Session {
                 theme,
                 items,
                 selected,
+                features,
                 text_measurer,
             )),
             dashboard_theme: None,
@@ -3576,7 +3725,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    4
+    5
 }
 
 #[no_mangle]
@@ -3742,6 +3891,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     geometry: JFloatArray<'_>,
     states: JIntArray<'_>,
     selected: jint,
+    features: jint,
     palette: JIntArray<'_>,
     text_measurer: JObject<'_>,
 ) -> jlong {
@@ -3802,6 +3952,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 items,
                 (selected >= 0).then_some(selected as usize),
+                features as u32,
             ),
         );
         Some(id)
@@ -3873,6 +4024,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                     max: range_values.get(at + 1).copied().unwrap_or(100) as f32,
                     step: range_values.get(at + 2).copied().unwrap_or(1).max(1) as f32,
                     active: fields[10] == "true",
+                    unit: fields[6].clone(),
                 }
             })
             .collect::<Vec<_>>();
@@ -4346,6 +4498,7 @@ mod tests {
                 locked: false,
             }],
             Some(0),
+            HUD_FEATURES_ALL,
         )
     }
 
@@ -4479,6 +4632,7 @@ mod tests {
             max: 1.0,
             step: 1.0,
             active: true,
+            unit: String::new(),
         }]);
         let options = editor
             .tree
@@ -4867,6 +5021,7 @@ mod tests {
                 locked: false,
             }],
             None,
+            HUD_FEATURES_ALL,
         );
         let widgets = session
             .hud_editor
@@ -4905,6 +5060,7 @@ mod tests {
                 locked: false,
             }],
             Some(0),
+            HUD_FEATURES_ALL,
         );
 
         let _ = session.render(8.0, 8.0);
@@ -5393,9 +5549,286 @@ mod tests {
             .map(|index| 0x7F00_0000 | index)
             .collect();
         let theme = theme_from_palette(&palette);
-        let session = Session::hud_editor(640.0, 360.0, 2.0, theme, None, Vec::new(), None);
+        let session = Session::hud_editor(640.0, 360.0, 2.0, theme, None, Vec::new(), None, 0);
         let editor = session.hud_editor.as_ref().unwrap();
         assert_eq!(editor.tree.context().theme().colors.surface.0, 0x7F00_0001);
         assert_eq!(editor.tree.context().theme().colors.text.0, 0x7F00_0005);
+    }
+
+    #[test]
+    fn hud_editor_offers_only_the_screens_the_host_has() {
+        let editor = |features| {
+            Session::hud_editor(
+                640.0,
+                360.0,
+                2.0,
+                Theme::maple_graphite(),
+                None,
+                Vec::new(),
+                None,
+                features,
+            )
+            .hud_editor
+            .unwrap()
+        };
+        let full = editor(HUD_FEATURES_ALL);
+        let bare = editor(0);
+        for id in [
+            HUD_TOOLBAR_SETTINGS,
+            HUD_TOOLBAR_SOCIAL,
+            HUD_TOOLBAR_COSMETICS,
+        ] {
+            assert!(full.tree.component::<Button>(id).is_some());
+            assert!(bare.tree.component::<Button>(id).is_none());
+        }
+        let panel = bare.tree.component::<Panel>(HUD_TOOLBAR_PANEL).unwrap();
+        let done = bare.tree.component::<Button>(HUD_TOOLBAR_DONE).unwrap();
+        let full_panel = full.tree.component::<Panel>(HUD_TOOLBAR_PANEL).unwrap();
+        let full_done = full.tree.component::<Button>(HUD_TOOLBAR_DONE).unwrap();
+        let right_inset = |panel: &Panel, done: &Button| {
+            panel.bounds().x + panel.bounds().width - done.bounds().x - done.bounds().width
+        };
+        assert!(panel.bounds().width < full_panel.bounds().width);
+        assert_eq!(right_inset(panel, done), right_inset(full_panel, full_done));
+    }
+
+    fn editor_with_fps(selected: Option<usize>) -> HudEditorState {
+        HudEditorState::new(
+            640.0,
+            360.0,
+            2.0,
+            Theme::maple_graphite(),
+            vec![HudEditorItem {
+                id: "fps".into(),
+                label: "FPS".into(),
+                bounds: Rect::new(80.0, 90.0, 54.0, 18.0),
+                enabled: true,
+                removed: false,
+                locked: false,
+            }],
+            selected,
+            0,
+            None,
+        )
+    }
+
+    #[test]
+    fn hud_editor_context_menu_owns_the_keyboard_until_it_closes() {
+        let mut editor = editor_with_fps(None);
+        let is_open = |editor: &HudEditorState| {
+            editor
+                .tree
+                .component::<ContextMenu>(HUD_CONTEXT_MENU)
+                .unwrap()
+                .is_open()
+        };
+        editor.mouse(100.0, 98.0, 1, true);
+        assert!(is_open(&editor));
+        assert!(editor.key(256, true, Modifiers::default()));
+        assert!(!is_open(&editor));
+        assert_eq!(editor.selected, Some(0), "Escape closes only the menu");
+
+        editor.mouse(100.0, 98.0, 1, true);
+        editor.key(264, true, Modifiers::default());
+        editor.key(257, true, Modifiers::default());
+        assert!(
+            editor.items[0].removed,
+            "the second entry removes the widget"
+        );
+    }
+
+    #[test]
+    fn hud_editor_hides_the_setting_control_while_settings_are_closed() {
+        let mut editor = editor_with_fps(Some(0));
+        editor.set_settings(vec![HudSetting {
+            key: "format".into(),
+            label: "Format".into(),
+            kind: "CHOICE".into(),
+            value: "Maple".into(),
+            default: "Maple".into(),
+            choices: vec!["Maple".into()],
+            min: 0.0,
+            max: 0.0,
+            step: 0.0,
+            active: true,
+            unit: String::new(),
+        }]);
+        let bounds = |editor: &HudEditorState| {
+            editor
+                .tree
+                .component::<Dropdown>(HUD_SETTINGS_CONTROL)
+                .unwrap()
+                .bounds()
+        };
+        assert!(bounds(&editor).x < 0.0);
+        editor.activate(HUD_ACTION_CUSTOMIZE);
+        assert!(bounds(&editor).x > 0.0);
+    }
+
+    #[test]
+    fn hud_editor_settings_show_their_values_and_fit_the_panel() {
+        let row = |key: &str, kind: &str, value: &str, active: bool| HudSetting {
+            key: key.into(),
+            label: key.into(),
+            kind: kind.into(),
+            value: value.into(),
+            default: value.into(),
+            choices: Vec::new(),
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            active,
+            unit: "%".into(),
+        };
+        assert_eq!(
+            row("scale", "SLIDER", "80", true).row_value(),
+            RowValue {
+                content: RowContent::Text("80%".into()),
+                active: true
+            }
+        );
+        assert_eq!(
+            row("border", "TOGGLE", "false", false).row_value(),
+            RowValue {
+                content: RowContent::Text("Off".into()),
+                active: false
+            }
+        );
+        let mut editor = editor_with_fps(Some(0));
+        let rows = || {
+            let mut rows = vec![row("color", "COLOR", "#FF0000", true)];
+            rows.extend((0..9).map(|i| row(&format!("option {i}"), "SLIDER", "80", true)));
+            rows
+        };
+        editor.set_settings(rows());
+        editor.activate(HUD_ACTION_CUSTOMIZE);
+        for selected in [0, 9] {
+            editor.selected_setting = selected;
+            editor.set_settings(rows());
+            let tree = &editor.tree;
+            let list = tree
+                .component::<VirtualList>(HUD_SETTINGS_LIST)
+                .unwrap()
+                .bounds();
+            let control = tree
+                .component::<ColorPicker>(HUD_SETTINGS_CONTROL)
+                .map(|picker| picker.bounds())
+                .or_else(|| {
+                    tree.component::<Slider>(HUD_SETTINGS_CONTROL)
+                        .map(|slider| slider.bounds())
+                })
+                .unwrap();
+            let reset = tree
+                .component::<Button>(HUD_RESET_POSITION)
+                .unwrap()
+                .bounds();
+            assert!(list.y + list.height <= control.y, "{selected}");
+            assert!(control.y + control.height <= reset.y, "{selected}");
+        }
+    }
+
+    #[test]
+    fn hud_editor_controls_survive_the_host_sending_their_value_back() {
+        let mut editor = editor_with_fps(Some(0));
+        editor.open_settings();
+        let row = |kind: &str, value: &str| HudSetting {
+            key: "option".into(),
+            label: "Option".into(),
+            kind: kind.into(),
+            value: value.into(),
+            default: value.into(),
+            choices: Vec::new(),
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            active: true,
+            unit: "%".into(),
+        };
+        editor.set_settings(vec![row("SLIDER", "50")]);
+        let slider = editor.tree.bounds(HUD_SETTINGS_CONTROL).unwrap();
+        let y = slider.y + slider.height * 0.5;
+        editor.mouse(slider.x, y, 0, true);
+        editor.set_settings(vec![row("SLIDER", "0")]);
+        editor.pending.clear();
+        editor.pointer_move(slider.x + slider.width, y);
+        assert_eq!(editor.poll().as_deref(), Some("setting\toption\t100"));
+        editor.mouse(slider.x + slider.width, y, 0, false);
+
+        // Maple stores colors as #RRGGBB; anything else would fall back to the option's default.
+        editor.set_settings(vec![row("COLOR", "#E25303")]);
+        editor.pending.clear();
+        let picker = editor.tree.bounds(HUD_SETTINGS_CONTROL).unwrap();
+        editor.mouse(picker.x + 9.0, picker.y + 9.0, 0, true);
+        let event = editor.poll().unwrap();
+        let color = event.strip_prefix("setting\toption\t#").unwrap();
+        assert_eq!(color.len(), 6, "{event}");
+    }
+
+    #[test]
+    fn holding_alt_places_a_widget_without_snapping() {
+        let dragged = |alt: bool| {
+            let mut editor = editor_with_fps(Some(0));
+            if alt {
+                editor.key(KEY_LEFT_ALT, true, Modifiers::default());
+            }
+            editor.mouse(90.0, 95.0, 0, true);
+            editor.pointer_move(101.0, 108.0);
+            editor.mouse(101.0, 108.0, 0, false);
+            editor.items[0].bounds
+        };
+        let free = dragged(true);
+        assert_eq!((free.x, free.y), (91.0, 103.0));
+        let snapped = dragged(false);
+        assert_ne!((snapped.x, snapped.y), (91.0, 103.0));
+    }
+
+    #[test]
+    fn hud_editor_settings_open_beside_the_widget_they_change() {
+        for x in [20.0, 520.0] {
+            let mut editor = editor_with_fps(Some(0));
+            let widget = Rect::new(x, 200.0, 54.0, 18.0);
+            editor.items[0].bounds = widget;
+            editor.activate(HUD_ACTION_CUSTOMIZE);
+            let panel = editor
+                .tree
+                .component::<Panel>(HUD_SETTINGS_PANEL)
+                .unwrap()
+                .bounds();
+            assert_eq!(hud_rect_overlap(panel, widget), 0.0, "{x}");
+        }
+    }
+
+    #[test]
+    fn hud_editor_find_shortcut_types_into_the_filter() {
+        let mut editor = editor_with_fps(Some(0));
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert!(editor.key(70, true, control));
+        editor.key(70, false, control);
+        editor.key(80, true, Modifiers::default());
+        assert!(editor.text("p".into()));
+        editor.key(80, false, Modifiers::default());
+        editor.render(10.0, 10.0);
+        assert!(editor.text("z".into()));
+        assert_eq!(editor.search, "pz");
+        assert!(editor.visible_items.is_empty());
+        assert_eq!(editor.selected, Some(0));
+        assert!(
+            editor.pending.is_empty(),
+            "filtering changes nothing on the HUD"
+        );
+    }
+
+    #[test]
+    fn hud_editor_panels_leave_the_toolbar_reachable() {
+        let mut session = hud_session();
+        let editor = session.hud_editor.as_mut().unwrap();
+        editor.activate(HUD_TOOLBAR_WIDGETS);
+        let panel = editor.tree.component::<Panel>(HUD_LIST_PANEL).unwrap();
+        let done = editor.tree.component::<Button>(HUD_TOOLBAR_DONE).unwrap();
+        assert!(panel.bounds().intersection(done.bounds()).is_empty());
+        assert!(panel.bounds().height >= 164.0);
     }
 }

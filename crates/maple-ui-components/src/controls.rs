@@ -944,6 +944,7 @@ pub struct Slider {
     disabled: bool,
     size: ComponentSize,
     step: Option<f32>,
+    unit: Option<String>,
 }
 impl Slider {
     pub fn new(id: ComponentId, label: impl Into<String>, min: f32, max: f32, value: f32) -> Self {
@@ -966,6 +967,7 @@ impl Slider {
             disabled: false,
             size: ComponentSize::Standard,
             step: None,
+            unit: None,
         }
     }
     pub fn value(&self) -> f32 {
@@ -984,7 +986,8 @@ impl Slider {
     }
     pub fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
-        self.dragging = false;
+        // Hosts repeat this with every value they send back, also in the middle of a drag.
+        self.dragging &= !disabled;
     }
     pub fn with_size(mut self, size: ComponentSize) -> Self {
         self.size = size;
@@ -993,6 +996,11 @@ impl Slider {
     pub fn with_step(mut self, step: f32) -> Self {
         self.step = (step.is_finite() && step > 0.0).then_some(step);
         self.set_value(self.value);
+        self
+    }
+    /// Shows the value itself followed by this unit, instead of how far along the track it is.
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
         self
     }
     pub fn step(&self) -> Option<f32> {
@@ -1090,7 +1098,13 @@ impl Component for Slider {
             (self.value - self.min) / (self.max - self.min)
         };
         let mut percent_buffer = [0; 3];
-        let percent = percent_text(fraction, &mut percent_buffer);
+        let number;
+        let shown = if let Some(unit) = &self.unit {
+            number = format!("{}{unit}", (self.value * 100.0).round() / 100.0);
+            &number
+        } else {
+            percent_text(fraction, &mut percent_buffer)
+        };
         painter.push_clip(Rect::new(
             self.bounds.x,
             self.bounds.y,
@@ -1108,7 +1122,7 @@ impl Component for Slider {
             }),
         );
         painter.styled_text(
-            percent,
+            shown,
             self.bounds.x + self.bounds.width,
             self.bounds.y,
             TextStyle::body()
@@ -1176,6 +1190,8 @@ pub struct Dropdown {
     bounds: Rect,
     options: Vec<String>,
     selected: usize,
+    /// First option shown while open.
+    scroll: usize,
     open: bool,
     focused: bool,
     disabled: bool,
@@ -1184,12 +1200,14 @@ pub struct Dropdown {
     progress: Transition,
 }
 impl Dropdown {
+    const MAX_ROWS: usize = 6;
     pub fn new(id: ComponentId, options: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             id,
             bounds: Rect::default(),
             options: options.into_iter().map(Into::into).collect(),
             selected: 0,
+            scroll: 0,
             open: false,
             focused: false,
             disabled: false,
@@ -1207,6 +1225,7 @@ impl Dropdown {
     pub fn set_selected(&mut self, index: usize) {
         if !self.options.is_empty() {
             self.selected = index.min(self.options.len() - 1);
+            self.scroll = self.scroll.min(self.selected);
         }
     }
     pub fn set_disabled(&mut self, disabled: bool) {
@@ -1225,6 +1244,7 @@ impl Dropdown {
     fn set_open(&mut self, open: bool, context: &UiContext) {
         if self.open != open {
             self.open = open;
+            self.show_selected(context);
             self.progress.set_target(
                 if open { 1.0 } else { 0.0 },
                 context.time_seconds(),
@@ -1233,13 +1253,22 @@ impl Dropdown {
             );
         }
     }
+    fn show_selected(&mut self, context: &UiContext) {
+        let rows = self.popup_rows(context).max(1);
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + rows {
+            self.scroll = self.selected + 1 - rows;
+        }
+        self.scroll = self.scroll.min(self.options.len().saturating_sub(rows));
+    }
     fn row_height(&self) -> f32 {
         self.option_height
     }
     fn popup(&self, context: &UiContext) -> Rect {
         place_popup(
             self.bounds,
-            self.options.len().min(5) as f32 * self.row_height(),
+            self.options.len().min(Self::MAX_ROWS) as f32 * self.row_height(),
             context.viewport(),
         )
     }
@@ -1312,9 +1341,20 @@ impl Component for Dropdown {
                 let row_height = popup.height / rows.max(1) as f32;
                 let index = ((position.y - popup.y) / row_height).floor() as usize;
                 if index < rows {
-                    self.selected = index;
+                    self.selected = self.scroll + index;
                     self.set_open(false, context);
                 }
+                true
+            }
+            UiEvent::Scroll {
+                position, delta_y, ..
+            } if self.open && self.popup(context).contains(position) => {
+                let last = self.options.len().saturating_sub(self.popup_rows(context));
+                self.scroll = if delta_y < 0.0 {
+                    (self.scroll + 1).min(last)
+                } else {
+                    self.scroll.saturating_sub(1)
+                };
                 true
             }
             UiEvent::KeyDown {
@@ -1335,12 +1375,14 @@ impl Component for Dropdown {
                 ..
             } if context.focused() == Some(self.id) && !self.options.is_empty() => {
                 self.selected = (self.selected + 1).min(self.options.len() - 1);
+                self.show_selected(context);
                 true
             }
             UiEvent::KeyDown {
                 key: Key::ArrowUp, ..
             } if context.focused() == Some(self.id) && !self.options.is_empty() => {
                 self.selected = self.selected.saturating_sub(1);
+                self.show_selected(context);
                 true
             }
             _ => false,
@@ -1397,7 +1439,8 @@ impl Component for Dropdown {
         painter.rounded_rect(
             menu,
             theme.corner_radius(0),
-            fade_alpha(theme.colors.surface, 0.94),
+            // Opaque: not every host can blur what is behind.
+            Color(theme.colors.surface.0 | 0xFF00_0000),
             theme.colors.border,
         );
         painter.push_clip(menu);
@@ -1409,16 +1452,31 @@ impl Component for Dropdown {
                 (menu.width - 2.0).max(0.0),
                 row_height,
             );
-            if index == self.selected {
+            let option = self.scroll + index;
+            if option == self.selected {
                 painter.rounded_rect(row, 3.0, theme.colors.selected, Color::TRANSPARENT);
             }
             draw_label(
                 painter,
-                &self.options[index],
+                &self.options[option],
                 row.x + 8.0,
                 row.y + (row.height - 11.0) / 2.0,
                 theme.colors.text,
                 TextAlign::Left,
+            );
+        }
+        if self.options.len() > shown {
+            let total = self.options.len() as f32;
+            painter.rounded_rect(
+                Rect::new(
+                    menu.x + menu.width - 4.0,
+                    menu.y + menu.height * self.scroll as f32 / total,
+                    2.0,
+                    menu.height * shown as f32 / total,
+                ),
+                1.0,
+                theme.colors.muted,
+                Color::TRANSPARENT,
             );
         }
         painter.pop_clip();
@@ -3629,6 +3687,36 @@ mod tests {
                 .cursor_byte_index(),
             2
         );
+    }
+
+    #[test]
+    fn every_dropdown_option_can_be_reached_with_the_mouse() {
+        let context = UiContext::new(320.0, 300.0, 1.0);
+        let options = (0..9).map(|i| i.to_string());
+        let mut dropdown = Dropdown::new(ComponentId(10), options);
+        dropdown.set_bounds(Rect::new(20.0, 20.0, 120.0, 24.0));
+        let press = |x, y| UiEvent::PointerDown {
+            position: Point::new(x, y),
+            button: 0,
+        };
+        dropdown.handle_event(press(30.0, 30.0), &context);
+        let popup = dropdown.popup(&context);
+        let bottom = Point::new(popup.x + 10.0, popup.y + popup.height - 4.0);
+        for _ in 0..20 {
+            assert!(dropdown.handle_event(
+                UiEvent::Scroll {
+                    position: bottom,
+                    delta_x: 0.0,
+                    delta_y: -1.0
+                },
+                &context
+            ));
+        }
+        dropdown.handle_event(press(bottom.x, bottom.y), &context);
+        assert_eq!(dropdown.selected(), Some("8"));
+        dropdown.handle_event(press(30.0, 30.0), &context);
+        dropdown.handle_event(press(bottom.x, bottom.y), &context);
+        assert_eq!(dropdown.selected(), Some("8"), "opens at the selected one");
     }
 
     #[test]
