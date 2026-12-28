@@ -39,6 +39,9 @@ pub struct HudWidget {
     free: bool,
     guide_x: Option<f32>,
     guide_y: Option<f32>,
+    /// How far the widgets moving along reach to the left, top, right and bottom of this one's corner.
+    reach: [f32; 4],
+    companion_selected: bool,
 }
 
 impl HudWidget {
@@ -65,6 +68,8 @@ impl HudWidget {
             free: false,
             guide_x: None,
             guide_y: None,
+            reach: [0.0; 4],
+            companion_selected: false,
         }
     }
 
@@ -91,6 +96,13 @@ impl HudWidget {
 
     pub fn selected(&self) -> bool {
         self.selected
+    }
+    pub fn hovered(&self) -> bool {
+        self.hovered
+    }
+    /// For a pointer that is over something drawn on top of this widget.
+    pub fn clear_hover(&mut self) {
+        self.hovered = false;
     }
     pub fn dragging(&self) -> bool {
         self.gesture == EditGesture::Move
@@ -146,6 +158,24 @@ impl HudWidget {
         } else {
             0.0
         };
+    }
+
+    /// The other widgets the host moves along with this one, which must stay on the screen as well.
+    pub fn set_companions(&mut self, companions: impl IntoIterator<Item = Rect>) {
+        let corner = self.bounds;
+        self.reach = companions.into_iter().fold([0.0; 4], |reach, other| {
+            [
+                reach[0].max(corner.x - other.x),
+                reach[1].max(corner.y - other.y),
+                reach[2].max(other.x + other.width - corner.x),
+                reach[3].max(other.y + other.height - corner.y),
+            ]
+        });
+    }
+
+    /// Marks this widget as moving along with the selected one.
+    pub fn set_companion_selected(&mut self, selected: bool) {
+        self.companion_selected = selected;
     }
 
     /// Pauses all snapping while dragging, for example while a modifier key is held.
@@ -218,14 +248,20 @@ impl HudWidget {
             .bounds
             .height
             .clamp(self.minimum.height.min(max_height), max_height);
-        self.bounds.x = self
-            .bounds
-            .x
-            .clamp(0.0, (viewport.width - self.bounds.width).max(0.0));
-        self.bounds.y = self
-            .bounds
-            .y
-            .clamp(0.0, (viewport.height - self.bounds.height).max(0.0));
+        // Resizing changes this widget only.
+        let [left, top, right, bottom] = if self.resizing() {
+            [0.0; 4]
+        } else {
+            self.reach
+        };
+        self.bounds.x = self.bounds.x.clamp(
+            left,
+            (viewport.width - self.bounds.width.max(right)).max(left),
+        );
+        self.bounds.y = self.bounds.y.clamp(
+            top,
+            (viewport.height - self.bounds.height.max(bottom)).max(top),
+        );
     }
 }
 
@@ -358,7 +394,7 @@ impl Component for HudWidget {
         if !self.removed {
             painter.host_widget(self.host_id, self.bounds, flags);
         }
-        if !self.selected && !self.hovered {
+        if !self.selected && !self.hovered && (!self.companion_selected || self.removed) {
             return;
         }
         let accent = context.theme().colors.primary;
@@ -377,9 +413,10 @@ impl Component for HudWidget {
         if self.selected {
             let handle = self.handle_bounds();
             painter.rounded_rect(handle, 2.0, accent, context.theme().colors.text);
-            // At the top edge the name would be cut in half, and the toolbar needs the other sides.
+            // At the top edge the name would be cut in half, and the toolbar needs the other sides. A linked widget above is
+            // moved along, so the name would stay on top of it.
             let label_y = self.bounds.y - 14.0;
-            if label_y >= 0.0 {
+            if label_y >= 0.0 && self.reach[1] <= 0.0 {
                 painter.styled_text(
                     &self.label,
                     self.bounds.x,
@@ -546,6 +583,35 @@ mod tests {
         );
         assert_eq!(widget.bounds.x, 60.0);
         assert_eq!(widget.guides().0, Some(100.0));
+    }
+
+    #[test]
+    fn hud_widget_keeps_the_widgets_it_moves_with_on_the_screen() {
+        let mut widget = HudWidget::new(ComponentId(96), "FPS", Rect::new(50.0, 50.0, 40.0, 20.0));
+        widget.set_companions([
+            Rect::new(30.0, 50.0, 20.0, 20.0),
+            Rect::new(50.0, 70.0, 60.0, 20.0),
+        ]);
+        let context = UiContext::new(200.0, 120.0, 1.0);
+        let start = Point::new(60.0, 55.0);
+        widget.handle_event(
+            UiEvent::PointerDown {
+                position: start,
+                button: 0,
+            },
+            &context,
+        );
+        let mut drag = |x, y| {
+            widget.handle_event(
+                UiEvent::PointerMoved {
+                    position: Point::new(x, y),
+                },
+                &context,
+            );
+            (widget.bounds.x, widget.bounds.y)
+        };
+        assert_eq!(drag(-100.0, -100.0), (20.0, 0.0));
+        assert_eq!(drag(500.0, 500.0), (140.0, 80.0));
     }
 
     #[test]

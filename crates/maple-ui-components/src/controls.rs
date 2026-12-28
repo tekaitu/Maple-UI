@@ -2743,6 +2743,12 @@ impl ContextMenu {
             activations: 0,
         }
     }
+    /// Renames one entry, for actions that turn into their opposite.
+    pub fn set_option(&mut self, index: usize, label: &str) {
+        if let Some(option) = self.options.get_mut(index).filter(|old| *old != label) {
+            *option = label.into();
+        }
+    }
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -3006,6 +3012,11 @@ impl Tooltip {
             progress: Transition::new(0.0),
         }
     }
+    pub fn set_text(&mut self, text: &str) {
+        if self.text != text {
+            self.text = text.into();
+        }
+    }
     /// Shows this tooltip for the keyboard focus of its owning interactive component.
     pub fn for_focus(mut self, owner: ComponentId) -> Self {
         self.focused_owner = Some(owner);
@@ -3087,7 +3098,7 @@ impl Component for Tooltip {
             return;
         }
         let theme = context.theme();
-        let width = context.measure_text(&self.text, TextStyle::small()).advance + 14.0;
+        let width = context.measure_text(&self.text, TextStyle::body()).advance + 14.0;
         let width = width.max(60.0).min(context.viewport().width);
         let x = (self.bounds.x + 4.0).min((context.viewport().width - width).max(0.0));
         let y = if self.bounds.y >= 28.0 {

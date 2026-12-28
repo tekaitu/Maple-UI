@@ -255,11 +255,13 @@ const HUD_ACTION_CUSTOMIZE: ComponentId = ComponentId(320);
 const HUD_ACTION_ENABLE: ComponentId = ComponentId(321);
 const HUD_ACTION_LOCK: ComponentId = ComponentId(322);
 const HUD_ACTION_REMOVE: ComponentId = ComponentId(323);
+const HUD_ACTION_LINK: ComponentId = ComponentId(324);
 const HUD_ACTION_PANEL: ComponentId = ComponentId(346);
 const HUD_ACTION_CUSTOMIZE_TOOLTIP: ComponentId = ComponentId(347);
 const HUD_ACTION_ENABLE_TOOLTIP: ComponentId = ComponentId(348);
 const HUD_ACTION_LOCK_TOOLTIP: ComponentId = ComponentId(349);
 const HUD_ACTION_REMOVE_TOOLTIP: ComponentId = ComponentId(350);
+const HUD_ACTION_LINK_TOOLTIP: ComponentId = ComponentId(351);
 const HUD_SEARCH: ComponentId = ComponentId(330);
 const HUD_LIST: ComponentId = ComponentId(331);
 const HUD_RESTORE: ComponentId = ComponentId(332);
@@ -267,6 +269,8 @@ const HUD_RESET_POSITION: ComponentId = ComponentId(333);
 const HUD_RESET_OPTIONS: ComponentId = ComponentId(334);
 const HUD_LAYOUTS: ComponentId = ComponentId(335);
 const HUD_LAYOUTS_BACK: ComponentId = ComponentId(336);
+const HUD_LOOK: ComponentId = ComponentId(337);
+const HUD_LOOK_UNDO: ComponentId = ComponentId(338);
 const HUD_TOOLBAR_PANEL: ComponentId = ComponentId(340);
 const HUD_LIST_PANEL: ComponentId = ComponentId(341);
 const HUD_SETTINGS_PANEL: ComponentId = ComponentId(342);
@@ -280,6 +284,7 @@ const ICON_CHAT: u32 = 7;
 const ICON_EYE: u32 = 26;
 const ICON_EYE_OFF: u32 = 57;
 const ICON_LOCK: u32 = 53;
+const ICON_LINK: u32 = 59;
 
 #[derive(Clone)]
 struct HudEditorItem {
@@ -289,6 +294,32 @@ struct HudEditorItem {
     enabled: bool,
     removed: bool,
     locked: bool,
+    /// Widgets with the same number move together; 0 is on its own.
+    group: u32,
+}
+
+impl HudEditorItem {
+    /// Reads the host's flags: 1 enabled, 2 removed, 4 locked, and the group from bit 8 on.
+    fn with_state(mut self, state: i32) -> Self {
+        self.enabled = state & 1 != 0;
+        self.removed = state & 2 != 0;
+        self.locked = state & 4 != 0;
+        self.group = (state as u32) >> 8;
+        self
+    }
+
+    fn moves_with(&self, other: &Self) -> bool {
+        self.group != 0 && self.group == other.group && !self.removed && !other.removed
+    }
+}
+
+/// How far apart two widgets may be to count as beside each other.
+const HUD_LINK_REACH: f32 = 6.0;
+
+fn hud_beside(a: Rect, b: Rect) -> bool {
+    let across = (b.x - (a.x + a.width)).max(a.x - (b.x + b.width));
+    let down = (b.y - (a.y + a.height)).max(a.y - (b.y + b.height));
+    (across <= HUD_LINK_REACH && down < 0.0) || (down <= HUD_LINK_REACH && across < 0.0)
 }
 
 /// Production HUD editor state. Minecraft owns widget contents and configuration writes;
@@ -313,6 +344,8 @@ struct HudEditorState {
     layouts_open: bool,
     /// A layout was applied and the host can still restore the one before it.
     layout_undo: bool,
+    /// One widget's look was given to all and the host can still take it back.
+    look_undo: bool,
     features: u32,
     tree: UiTree,
     commands: CommandBuffer,
@@ -344,7 +377,8 @@ struct HudEditorState {
     last_setting_value: Option<String>,
     manual_pointer_capture: Option<usize>,
     resize_dialog: Dialog,
-    pending_reset: Option<(usize, bool)>,
+    /// What the open question is about: the widget and the event to send when it is confirmed.
+    pending_confirm: Option<(usize, &'static str)>,
 }
 
 impl HudEditorState {
@@ -374,6 +408,7 @@ impl HudEditorState {
             list_open: false,
             layouts_open: false,
             layout_undo: false,
+            look_undo: false,
             settings_open: false,
             settings_left: false,
             search: String::new(),
@@ -402,7 +437,7 @@ impl HudEditorState {
                 "Move this widget back to its default position?",
             )
             .with_actions("Reset position", "Cancel"),
-            pending_reset: None,
+            pending_confirm: None,
         };
         state.install();
         state.sync_selection();
@@ -489,6 +524,11 @@ impl HudEditorState {
                 .with_style(ButtonStyle::Subtle),
         );
         self.add(
+            Button::new(HUD_ACTION_LINK, "Link or unlink the widgets beside it")
+                .with_atlas_icon(ICON_LINK)
+                .with_style(ButtonStyle::Subtle),
+        );
+        self.add(
             Button::new(HUD_ACTION_REMOVE, "Remove widget")
                 .with_atlas_icon(ICON_DELETE)
                 .with_style(ButtonStyle::Subtle),
@@ -505,6 +545,7 @@ impl HudEditorState {
             Tooltip::new(HUD_ACTION_LOCK_TOOLTIP, "Lock or unlock widget position")
                 .for_focus(HUD_ACTION_LOCK),
         );
+        self.add(Tooltip::new(HUD_ACTION_LINK_TOOLTIP, "").for_focus(HUD_ACTION_LINK));
         self.add(
             Tooltip::new(HUD_ACTION_REMOVE_TOOLTIP, "Remove widget").for_focus(HUD_ACTION_REMOVE),
         );
@@ -516,6 +557,8 @@ impl HudEditorState {
         self.add(Button::new(HUD_RESTORE, "Add / remove").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_LAYOUTS, "Layouts").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_LAYOUTS_BACK, "Back to widgets").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LOOK, "Apply to all").with_style(ButtonStyle::Tonal));
+        self.add(Button::new(HUD_LOOK_UNDO, "Undo").with_style(ButtonStyle::Tonal));
         self.add(Button::new(HUD_RESET_POSITION, "Reset position").with_style(ButtonStyle::Subtle));
         self.add(Button::new(HUD_RESET_OPTIONS, "Reset options").with_style(ButtonStyle::Subtle));
         self.add(VirtualList::new(
@@ -529,6 +572,7 @@ impl HudEditorState {
                 "Remove widget",
                 "Widget settings",
                 "Lock position",
+                "Link to neighbours",
             ],
         ));
     }
@@ -638,10 +682,19 @@ impl HudEditorState {
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(other, candidate)| *other != index && !candidate.removed)
+                    .filter(|(other, candidate)| {
+                        *other != index && !candidate.removed && !candidate.moves_with(item)
+                    })
                     .map(|(_, candidate)| candidate.bounds)
                     .collect::<Vec<_>>();
                 widget.set_snap_targets(targets, 5.0);
+                widget.set_companions(
+                    self.items
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, candidate)| *other != index && candidate.moves_with(item))
+                        .map(|(_, candidate)| candidate.bounds),
+                );
             }
         }
         let hidden = Rect::new(-10000.0, -10000.0, 0.0, 0.0);
@@ -720,14 +773,18 @@ impl HudEditorState {
                 HUD_ACTION_CUSTOMIZE,
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
+                HUD_ACTION_LINK,
                 HUD_ACTION_REMOVE,
                 HUD_ACTION_PANEL,
                 HUD_ACTION_CUSTOMIZE_TOOLTIP,
                 HUD_ACTION_ENABLE_TOOLTIP,
                 HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_LINK_TOOLTIP,
                 HUD_ACTION_REMOVE_TOOLTIP,
                 HUD_RESET_POSITION,
                 HUD_RESET_OPTIONS,
+                HUD_LOOK,
+                HUD_LOOK_UNDO,
             ] {
                 self.tree.set_bounds(id, hidden);
             }
@@ -741,7 +798,7 @@ impl HudEditorState {
             return;
         };
         let item = &self.items[index];
-        let toolbar_width = 69.0;
+        let toolbar_width = 85.0;
         let toolbar_height = 19.0;
         let obstacles = self
             .items
@@ -763,14 +820,18 @@ impl HudEditorState {
             HUD_ACTION_CUSTOMIZE,
             HUD_ACTION_ENABLE,
             HUD_ACTION_LOCK,
+            HUD_ACTION_LINK,
             HUD_ACTION_REMOVE,
         ];
         let action_tooltips = [
             HUD_ACTION_CUSTOMIZE_TOOLTIP,
             HUD_ACTION_ENABLE_TOOLTIP,
             HUD_ACTION_LOCK_TOOLTIP,
+            HUD_ACTION_LINK_TOOLTIP,
             HUD_ACTION_REMOVE_TOOLTIP,
         ];
+        let linked = item.group != 0;
+        let linkable = linked || !self.link_targets(index).is_empty();
         let colors = self.tree.context().theme().colors;
         for (slot, (id, tooltip_id)) in action_ids.into_iter().zip(action_tooltips).enumerate() {
             let bounds = Rect::new(
@@ -787,25 +848,52 @@ impl HudEditorState {
                     1 if item.enabled => ICON_EYE,
                     1 => ICON_EYE_OFF,
                     2 => ICON_LOCK,
+                    3 => ICON_LINK,
                     _ => ICON_DELETE,
                 });
-                button.set_atlas_icon_color(if slot == 2 && item.locked {
+                let on = (slot == 2 && item.locked) || (slot == 3 && linked);
+                button.set_atlas_icon_color(if on {
                     colors.primary
+                } else if slot == 3 && !linkable {
+                    colors.disabled
                 } else {
                     colors.muted
                 });
-                button.set_atlas_icon_hover_color(if slot == 3 {
+                button.set_atlas_icon_hover_color(if slot == 4 {
                     colors.danger
-                } else if slot == 2 && item.locked {
+                } else if slot == 3 && !linkable {
+                    colors.disabled
+                } else if on {
                     colors.primary_hover
                 } else {
                     colors.text
                 });
-                button.set_selected(slot == 2 && item.locked);
+                button.set_selected(on);
             }
+        }
+        if let Some(tooltip) = self.tree.component_mut::<Tooltip>(HUD_ACTION_LINK_TOOLTIP) {
+            tooltip.set_text(if linked {
+                "Unlink, so it moves on its own"
+            } else if linkable {
+                "Link to the widgets beside it"
+            } else {
+                "Place it beside another widget to link them"
+            });
+        }
+        if let Some(menu) = self.tree.component_mut::<ContextMenu>(HUD_CONTEXT_MENU) {
+            menu.set_option(
+                4,
+                if linked {
+                    "Unlink"
+                } else {
+                    "Link to neighbours"
+                },
+            );
         }
         self.tree.set_bounds(HUD_RESET_POSITION, hidden);
         self.tree.set_bounds(HUD_RESET_OPTIONS, hidden);
+        self.tree.set_bounds(HUD_LOOK, hidden);
+        self.tree.set_bounds(HUD_LOOK_UNDO, hidden);
 
         if self.settings_open {
             self.tree.set_bounds(
@@ -830,6 +918,16 @@ impl HudEditorState {
                     26.0,
                 ),
             );
+            if self.settings_keys.iter().any(|key| key == "background") {
+                self.tree.set_bounds(
+                    if self.look_undo {
+                        HUD_LOOK_UNDO
+                    } else {
+                        HUD_LOOK
+                    },
+                    Rect::new(popup_x + popup_w - 82.0, popup_y + 2.0, 72.0, 17.0),
+                );
+            }
             self.position_setting_control(popup_x, popup_y, popup_w, popup_h);
         } else {
             self.tree.set_bounds(HUD_SETTINGS_PANEL, hidden);
@@ -843,11 +941,13 @@ impl HudEditorState {
                 HUD_ACTION_CUSTOMIZE,
                 HUD_ACTION_ENABLE,
                 HUD_ACTION_LOCK,
+                HUD_ACTION_LINK,
                 HUD_ACTION_REMOVE,
                 HUD_ACTION_PANEL,
                 HUD_ACTION_CUSTOMIZE_TOOLTIP,
                 HUD_ACTION_ENABLE_TOOLTIP,
                 HUD_ACTION_LOCK_TOOLTIP,
+                HUD_ACTION_LINK_TOOLTIP,
                 HUD_ACTION_REMOVE_TOOLTIP,
             ] {
                 self.tree.set_bounds(id, hidden);
@@ -982,13 +1082,68 @@ impl HudEditorState {
     }
 
     fn sync_selection(&mut self) {
-        for (index, _) in self.items.iter().enumerate() {
+        let selected = self.selected.and_then(|index| self.items.get(index));
+        for (index, item) in self.items.iter().enumerate() {
             if let Some(widget) = self
                 .tree
                 .component_mut::<HudWidget>(ComponentId(2000 + index as u64))
             {
                 widget.set_selected(self.selected == Some(index));
+                widget.set_companion_selected(selected.is_some_and(|other| other.moves_with(item)));
             }
+        }
+    }
+
+    /// The widgets this one would be linked to: whatever it was placed beside.
+    fn link_targets(&self, index: usize) -> Vec<usize> {
+        let item = &self.items[index];
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(other, candidate)| {
+                *other != index && !candidate.removed && hud_beside(item.bounds, candidate.bounds)
+            })
+            .map(|(other, _)| other)
+            .collect()
+    }
+
+    /// The widget itself and everything it moves with.
+    fn linked_with(&self, index: usize) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|other| *other == index || self.items[*other].moves_with(&self.items[index]))
+            .collect()
+    }
+
+    fn confirm(
+        &mut self,
+        index: usize,
+        event: &'static str,
+        title: &str,
+        question: String,
+        action: &str,
+    ) {
+        self.pending_confirm = Some((index, event));
+        self.resize_dialog.set_content(title, question);
+        self.resize_dialog.set_actions(action, "Cancel");
+        self.resize_dialog
+            .open_at(self.tree.context().time_seconds());
+    }
+
+    fn answer_confirm(&mut self) {
+        match self.resize_dialog.take_result() {
+            Some(DialogAction::Confirmed) => {
+                if let Some((index, event)) = self.pending_confirm.take() {
+                    self.pending.push_back(format!("{event}\t{index}"));
+                    if event == "look" {
+                        self.look_undo = true;
+                        let viewport = self.tree.context().viewport();
+                        self.layout(viewport.width, viewport.height);
+                    }
+                }
+            }
+            Some(_) => self.pending_confirm = None,
+            None if !self.resize_dialog.is_open() => self.pending_confirm = None,
+            None => {}
         }
     }
 
@@ -1182,6 +1337,8 @@ impl HudEditorState {
         };
         if *previous != value {
             self.last_setting_value = Some(value.clone());
+            // The changed look can be given to all again, which matters more than going back.
+            self.look_undo = false;
             if let Some(key) = self.settings_keys.get(self.selected_setting) {
                 self.pending.push_back(format!(
                     "setting\t{}\t{}",
@@ -1211,19 +1368,23 @@ impl HudEditorState {
             },
             self.tree.context(),
         );
-        if let Some(DialogAction::Confirmed) = self.resize_dialog.take_result() {
-            if let Some((index, options)) = self.pending_reset.take() {
-                self.pending.push_back(format!(
-                    "{}\t{index}",
-                    if options {
-                        "reset-options"
-                    } else {
-                        "reset-position"
-                    }
-                ));
+        self.answer_confirm();
+    }
+
+    /// Every widget hears about the pointer, also those behind an open panel.
+    fn keep_hover_off_covered_widgets(&mut self, pointer: Point) {
+        let covered = [HUD_LIST_PANEL, HUD_SETTINGS_PANEL, HUD_TOOLBAR_PANEL]
+            .into_iter()
+            .filter_map(|id| self.tree.component::<Panel>(id))
+            .any(|panel| panel.bounds().contains(pointer));
+        if !covered {
+            return;
+        }
+        for index in 0..self.items.len() {
+            let id = ComponentId(2000 + index as u64);
+            if let Some(widget) = self.tree.component_mut::<HudWidget>(id) {
+                widget.clear_hover();
             }
-        } else if !self.resize_dialog.is_open() {
-            self.pending_reset = None;
         }
     }
 
@@ -1231,6 +1392,7 @@ impl HudEditorState {
         self.tree.dispatch(UiEvent::PointerMoved {
             position: Point::new(mouse_x, mouse_y),
         });
+        self.keep_hover_off_covered_widgets(Point::new(mouse_x, mouse_y));
         self.commands.clear();
         self.tree.paint(&mut self.commands);
         if self.resize_dialog.is_open() {
@@ -1256,22 +1418,7 @@ impl HudEditorState {
                 },
                 self.tree.context(),
             );
-            if let Some(result) = self.resize_dialog.take_result() {
-                if result == DialogAction::Confirmed {
-                    if let Some((index, options)) = self.pending_reset.take() {
-                        self.pending.push_back(format!(
-                            "{}\t{index}",
-                            if options {
-                                "reset-options"
-                            } else {
-                                "reset-position"
-                            }
-                        ));
-                    }
-                } else {
-                    self.pending_reset = None;
-                }
-            }
+            self.answer_confirm();
             return true;
         }
         let point = Point::new(x, y);
@@ -1388,8 +1535,17 @@ impl HudEditorState {
             handled
         };
         if pressed && !handled && !self.list_open && !self.settings_open {
-            self.selected = None;
-            self.sync_selection();
+            // Between two of its buttons the toolbar still belongs to the widget.
+            let on_toolbar = self
+                .tree
+                .component::<Panel>(HUD_ACTION_PANEL)
+                .is_some_and(|panel| panel.bounds().contains(point));
+            if !on_toolbar {
+                self.selected = None;
+                self.sync_selection();
+                let viewport = self.tree.context().viewport();
+                self.layout(viewport.width, viewport.height);
+            }
         }
         self.after_input(handled);
         handled
@@ -1430,22 +1586,7 @@ impl HudEditorState {
                 },
                 self.tree.context(),
             );
-            if let Some(result) = self.resize_dialog.take_result() {
-                if result == DialogAction::Confirmed {
-                    if let Some((index, options)) = self.pending_reset.take() {
-                        self.pending.push_back(format!(
-                            "{}\t{index}",
-                            if options {
-                                "reset-options"
-                            } else {
-                                "reset-position"
-                            }
-                        ));
-                    }
-                } else {
-                    self.pending_reset = None;
-                }
-            }
+            self.answer_confirm();
             return true;
         }
         let mapped = map_key(key);
@@ -1571,12 +1712,15 @@ impl HudEditorState {
             HUD_ACTION_CUSTOMIZE,
             HUD_ACTION_ENABLE,
             HUD_ACTION_LOCK,
+            HUD_ACTION_LINK,
             HUD_ACTION_REMOVE,
             HUD_RESTORE,
             HUD_LAYOUTS,
             HUD_LAYOUTS_BACK,
             HUD_RESET_POSITION,
             HUD_RESET_OPTIONS,
+            HUD_LOOK,
+            HUD_LOOK_UNDO,
         ] {
             let count = self
                 .tree
@@ -1615,6 +1759,7 @@ impl HudEditorState {
                 1 => self.activate(HUD_ACTION_REMOVE),
                 2 => self.activate(HUD_ACTION_CUSTOMIZE),
                 3 => self.activate(HUD_ACTION_LOCK),
+                4 => self.activate(HUD_ACTION_LINK),
                 _ => {}
             }
         }
@@ -1689,13 +1834,37 @@ impl HudEditorState {
             self.select_item(index);
         }
         for (index, bounds) in changed_bounds {
-            self.last_bounds[index] = bounds;
-            self.items[index].bounds = bounds;
-            self.pending.push_back(format!(
-                "move\t{index}\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
-                bounds.x, bounds.y, bounds.width, bounds.height
-            ));
+            let before = self.last_bounds[index];
+            let (dx, dy) = (bounds.x - before.x, bounds.y - before.y);
+            self.moved(index, bounds);
+            let resizing = self
+                .tree
+                .component::<HudWidget>(ComponentId(2000 + index as u64))
+                .is_some_and(HudWidget::resizing);
+            if resizing || (dx == 0.0 && dy == 0.0) {
+                continue;
+            }
+            for other in self.linked_with(index) {
+                if other == index {
+                    continue;
+                }
+                let mut bounds = self.items[other].bounds;
+                bounds.x += dx;
+                bounds.y += dy;
+                self.tree
+                    .set_bounds(ComponentId(2000 + other as u64), bounds);
+                self.moved(other, bounds);
+            }
         }
+    }
+
+    fn moved(&mut self, index: usize, bounds: Rect) {
+        self.last_bounds[index] = bounds;
+        self.items[index].bounds = bounds;
+        self.pending.push_back(format!(
+            "move\t{index}\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
+            bounds.x, bounds.y, bounds.width, bounds.height
+        ));
     }
 
     /// Asks the host for a layout. It answers by synchronizing every widget.
@@ -1750,9 +1919,11 @@ impl HudEditorState {
             }
             HUD_ACTION_LOCK => {
                 if let Some(index) = self.selected {
-                    self.items[index].locked = !self.items[index].locked;
-                    self.pending
-                        .push_back(format!("locked\t{index}\t{}", self.items[index].locked));
+                    let locked = !self.items[index].locked;
+                    for item in self.linked_with(index) {
+                        self.items[item].locked = locked;
+                        self.pending.push_back(format!("locked\t{item}\t{locked}"));
+                    }
                     self.layout(
                         self.tree.context().viewport().width,
                         self.tree.context().viewport().height,
@@ -1792,34 +1963,57 @@ impl HudEditorState {
                     );
                 }
             }
+            HUD_ACTION_LINK => {
+                // The host decides who ends up in which group and synchronizes every widget.
+                if let Some(index) = self.selected {
+                    if self.items[index].group != 0 {
+                        self.pending.push_back(format!("unlink\t{index}"));
+                    } else {
+                        let targets = self.link_targets(index);
+                        if !targets.is_empty() {
+                            let list: Vec<_> = targets.iter().map(usize::to_string).collect();
+                            self.pending
+                                .push_back(format!("link\t{index}\t{}", list.join("\t")));
+                        }
+                    }
+                }
+            }
             HUD_RESET_POSITION => {
                 if let Some(index) = self.selected {
-                    self.pending_reset = Some((index, false));
-                    self.resize_dialog.set_content(
-                        "Reset HUD position",
-                        format!(
-                            "Move {} back to its default position?",
-                            self.items[index].label
-                        ),
+                    let question = format!(
+                        "Move {} back to its default position?",
+                        self.items[index].label
                     );
-                    self.resize_dialog
-                        .open_at(self.tree.context().time_seconds());
+                    self.confirm(
+                        index,
+                        "reset-position",
+                        "Reset HUD position",
+                        question,
+                        "Reset position",
+                    );
                 }
             }
             HUD_RESET_OPTIONS => {
                 if let Some(index) = self.selected {
-                    self.pending_reset = Some((index, true));
-                    self.resize_dialog.set_content(
-                        "Reset Options",
-                        format!(
-                            "Restore the default options for {}?",
-                            self.items[index].label
-                        ),
+                    let question = format!(
+                        "Restore the default options for {}?",
+                        self.items[index].label
                     );
-                    self.resize_dialog.set_actions("Reset", "Cancel");
-                    self.resize_dialog
-                        .open_at(self.tree.context().time_seconds());
+                    self.confirm(index, "reset-options", "Reset Options", question, "Reset");
                 }
+            }
+            HUD_LOOK => {
+                if let Some(index) = self.selected {
+                    let question = format!(
+                        "Give every widget the background, border and text colours of {}? Sizes and places stay.",
+                        self.items[index].label
+                    );
+                    self.confirm(index, "look", "Apply to all widgets", question, "Apply");
+                }
+            }
+            HUD_LOOK_UNDO => {
+                self.look_undo = false;
+                self.pending.push_back("look-undo".into());
             }
             _ => {}
         }
@@ -1871,25 +2065,15 @@ impl HudEditorState {
             .collect()
     }
 
-    fn sync_widget(
-        &mut self,
-        index: usize,
-        bounds: Rect,
-        enabled: bool,
-        removed: bool,
-        locked: bool,
-        _resizable: bool,
-    ) {
+    fn sync_widget(&mut self, index: usize, bounds: Rect, state: i32) {
         if index >= self.items.len() {
             return;
         }
         self.items[index] = HudEditorItem {
             bounds,
-            enabled,
-            removed,
-            locked,
             ..self.items[index].clone()
-        };
+        }
+        .with_state(state);
         self.last_bounds[index] = bounds;
         self.layout(
             self.tree.context().viewport().width,
@@ -3857,7 +4041,7 @@ impl Session {
                 || id == HUD_TOOLBAR_SOCIAL.0
                 || id == HUD_TOOLBAR_COSMETICS.0
                 || id == HUD_TOOLBAR_DONE.0
-                || (HUD_ACTION_CUSTOMIZE.0..=HUD_RESET_OPTIONS.0).contains(&id)
+                || (HUD_ACTION_CUSTOMIZE.0..=HUD_LOOK_UNDO.0).contains(&id)
             {
                 editor.tree.component::<Button>(ComponentId(id))?.bounds()
             } else {
@@ -4128,10 +4312,12 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                         geometry_values[offset + 2].max(1.0),
                         geometry_values[offset + 3].max(1.0),
                     ),
-                    enabled: state_values[index] & 1 != 0,
-                    removed: state_values[index] & 2 != 0,
-                    locked: state_values[index] & 4 != 0,
+                    enabled: true,
+                    removed: false,
+                    locked: false,
+                    group: 0,
                 }
+                .with_state(state_values[index])
             })
             .collect();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -4173,10 +4359,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 editor.sync_widget(
                     index.max(0) as usize,
                     Rect::new(x, y, width.max(1.0), height.max(1.0)),
-                    state & 1 != 0,
-                    state & 2 != 0,
-                    state & 4 != 0,
-                    state & 8 != 0,
+                    state,
                 );
             }
         })
@@ -4813,6 +4996,7 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
+                group: 0,
             }],
             Some(0),
             HUD_FEATURES_ALL,
@@ -5011,14 +5195,11 @@ mod tests {
     #[test]
     fn production_hud_editor_routes_resizing_through_the_shared_component() {
         let mut session = hud_session();
-        session.hud_editor.as_mut().unwrap().sync_widget(
-            0,
-            Rect::new(80.0, 90.0, 54.0, 18.0),
-            true,
-            false,
-            false,
-            true,
-        );
+        session
+            .hud_editor
+            .as_mut()
+            .unwrap()
+            .sync_widget(0, Rect::new(80.0, 90.0, 54.0, 18.0), 9);
         let before = session
             .hud_editor
             .as_ref()
@@ -5106,7 +5287,7 @@ mod tests {
             .hud_editor
             .as_mut()
             .unwrap()
-            .sync_widget(0, bounds, true, false, false, true);
+            .sync_widget(0, bounds, 9);
         assert!(!session.key_with_modifiers(262, false, Modifiers::default()));
         assert!(session
             .hud_editor
@@ -5338,6 +5519,7 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
+                group: 0,
             }],
             None,
             HUD_FEATURES_ALL,
@@ -5377,6 +5559,7 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
+                group: 0,
             }],
             Some(0),
             HUD_FEATURES_ALL,
@@ -5924,6 +6107,7 @@ mod tests {
                 enabled: true,
                 removed: false,
                 locked: false,
+                group: 0,
             }],
             selected,
             0,
@@ -6155,6 +6339,164 @@ mod tests {
         assert_eq!(editor.visible_layouts.len(), 4);
         editor.activate(HUD_LAYOUTS_BACK);
         assert_eq!(editor.visible_items, [0]);
+    }
+
+    fn editor_with_widgets(items: &[(&str, Rect)]) -> HudEditorState {
+        let items = items
+            .iter()
+            .map(|(id, bounds)| HudEditorItem {
+                id: (*id).into(),
+                label: (*id).into(),
+                bounds: *bounds,
+                enabled: true,
+                removed: false,
+                locked: false,
+                group: 0,
+            })
+            .collect();
+        HudEditorState::new(
+            640.0,
+            360.0,
+            2.0,
+            Theme::maple_graphite(),
+            items,
+            Some(0),
+            HUD_FEATURES_ALL,
+            None,
+        )
+    }
+
+    fn events(editor: &mut HudEditorState) -> Vec<String> {
+        editor.pending.drain(..).collect()
+    }
+
+    #[test]
+    fn hud_editor_links_a_widget_to_whatever_it_touches() {
+        let fps = Rect::new(80.0, 90.0, 54.0, 18.0);
+        let mut editor = editor_with_widgets(&[
+            ("fps", fps),
+            ("below", Rect::new(80.0, 112.0, 40.0, 18.0)),
+            ("right", Rect::new(134.0, 90.0, 40.0, 18.0)),
+            ("corner", Rect::new(136.0, 110.0, 40.0, 18.0)),
+            ("far", Rect::new(300.0, 90.0, 40.0, 18.0)),
+        ]);
+        editor.activate(HUD_ACTION_LINK);
+        assert_eq!(events(&mut editor), ["link\t0\t1\t2"]);
+        editor.sync_widget(0, fps, 1 | (1 << 8));
+        editor.activate(HUD_ACTION_LINK);
+        assert_eq!(events(&mut editor), ["unlink\t0"]);
+        let toolbar = |editor: &HudEditorState| {
+            let panel = editor.tree.component::<Panel>(HUD_ACTION_PANEL).unwrap();
+            panel.bounds()
+        };
+        let bar = toolbar(&editor);
+        editor.mouse(bar.x + 1.0, bar.y + 9.0, 0, true);
+        editor.mouse(bar.x + 1.0, bar.y + 9.0, 0, false);
+        assert_eq!(editor.selected, Some(0));
+        editor.mouse(500.0, 250.0, 0, true);
+        editor.mouse(500.0, 250.0, 0, false);
+        assert_eq!(editor.selected, None);
+        assert_eq!(toolbar(&editor).width, 0.0, "it goes with the selection");
+        editor.select_item(4);
+        editor.pending.clear();
+        editor.activate(HUD_ACTION_LINK);
+        assert!(editor.pending.is_empty(), "nothing is beside it");
+    }
+
+    #[test]
+    fn hud_editor_moves_and_locks_linked_widgets_together() {
+        let fps = Rect::new(80.0, 90.0, 54.0, 18.0);
+        let ping = Rect::new(80.0, 108.0, 40.0, 18.0);
+        let clock = Rect::new(300.0, 200.0, 40.0, 18.0);
+        let mut editor = editor_with_widgets(&[("fps", fps), ("ping", ping), ("clock", clock)]);
+        editor.sync_widget(0, fps, 1 | (1 << 8));
+        editor.sync_widget(1, ping, 1 | (1 << 8));
+        editor.pending.clear();
+        editor.mouse(90.0, 95.0, 0, true);
+        editor.pending.clear();
+        editor.pointer_move(130.0, 135.0);
+        editor.mouse(130.0, 135.0, 0, false);
+        assert_eq!(
+            events(&mut editor),
+            [
+                "move\t0\t120.00\t132.00\t54.00\t18.00",
+                "move\t1\t120.00\t150.00\t40.00\t18.00"
+            ]
+        );
+        assert_eq!(editor.items[2].bounds, clock);
+        assert_eq!(
+            editor
+                .tree
+                .component::<HudWidget>(ComponentId(2001))
+                .unwrap()
+                .bounds(),
+            Rect::new(120.0, 150.0, 40.0, 18.0)
+        );
+        editor.activate(HUD_ACTION_LOCK);
+        assert_eq!(events(&mut editor), ["locked\t0\ttrue", "locked\t1\ttrue"]);
+    }
+
+    #[test]
+    fn hud_editor_gives_a_look_to_all_after_asking_and_takes_it_back() {
+        let mut editor = editor_with_fps(Some(0));
+        let toggle = |value: &str| HudSetting {
+            key: "background".into(),
+            label: "Background".into(),
+            kind: "TOGGLE".into(),
+            value: value.into(),
+            default: "false".into(),
+            choices: Vec::new(),
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            active: true,
+            unit: String::new(),
+            hint: String::new(),
+            group: String::new(),
+        };
+        let place = |editor: &HudEditorState, id| {
+            let bounds = editor.tree.component::<Button>(id).unwrap().bounds();
+            (bounds.width > 0.0).then_some(bounds)
+        };
+        editor.open_settings();
+        assert_eq!(place(&editor, HUD_LOOK), None, "it has no look to give");
+        editor.set_settings(vec![toggle("true")]);
+        editor.pending.clear();
+        let apply = place(&editor, HUD_LOOK).unwrap();
+        let click = |editor: &mut HudEditorState, at: Rect| {
+            let (x, y) = (at.x + at.width * 0.5, at.y + at.height * 0.5);
+            editor.mouse(x, y, 0, true);
+            editor.mouse(x, y, 0, false);
+        };
+        click(&mut editor, apply);
+        assert!(editor.pending.is_empty(), "it asks first");
+        let yes = editor.resize_dialog.confirm_bounds(editor.tree.context());
+        click(&mut editor, yes);
+        assert_eq!(events(&mut editor), ["look\t0"]);
+        for _ in 0..4 {
+            editor.frame(0.2);
+        }
+        assert_eq!(place(&editor, HUD_LOOK), None);
+        let undo = place(&editor, HUD_LOOK_UNDO).unwrap();
+        click(&mut editor, undo);
+        assert_eq!(events(&mut editor), ["look-undo"]);
+        assert!(place(&editor, HUD_LOOK).is_some());
+    }
+
+    #[test]
+    fn hud_editor_does_not_highlight_widgets_behind_a_panel() {
+        let mut editor = editor_with_widgets(&[
+            ("fps", Rect::new(80.0, 90.0, 54.0, 18.0)),
+            ("armor", Rect::new(560.0, 100.0, 54.0, 18.0)),
+        ]);
+        let hovered = |editor: &mut HudEditorState| {
+            editor.render(580.0, 109.0);
+            let id = ComponentId(2001);
+            editor.tree.component::<HudWidget>(id).unwrap().hovered()
+        };
+        assert!(hovered(&mut editor));
+        editor.activate(HUD_ACTION_CUSTOMIZE);
+        assert!(!hovered(&mut editor));
     }
 
     #[test]
