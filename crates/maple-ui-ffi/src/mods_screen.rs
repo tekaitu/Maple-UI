@@ -774,7 +774,7 @@ impl ModsScreen {
             Page::Mods => self.show_cards(),
             Page::Mod(index) => self.show_mod(index),
             Page::Appearance => {
-                self.set_subtitle("Colors, font and background of every Maple screen".into());
+                self.set_subtitle("Colours, font and background of every Maple screen".into());
             }
             Page::Profiles | Page::Keys | Page::Waypoints => self.show_page_summary(),
         }

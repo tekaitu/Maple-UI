@@ -19,6 +19,7 @@ pub struct Panel {
     shadow_spread: f32,
     title_style: Option<TextStyle>,
     title_y: Option<f32>,
+    title_x: Option<f32>,
     divider_y: Option<f32>,
 }
 impl Panel {
@@ -36,6 +37,7 @@ impl Panel {
             shadow_spread: 8.0,
             title_style: None,
             title_y: None,
+            title_x: None,
             divider_y: None,
         }
     }
@@ -93,6 +95,16 @@ impl Panel {
         self
     }
 
+    /// Lines the title and the divider up with content that starts `inset` from the panel's sides,
+    /// below a header that is `height` tall.
+    pub fn with_header(mut self, inset: f32, height: f32) -> Self {
+        self.title_x = Some(inset.max(0.0));
+        // A title is drawn about 3 units below the position it is given.
+        self.title_y = Some((height * 0.5 - 3.0).max(0.0));
+        self.divider_y = Some((height - 1.0).max(0.0));
+        self
+    }
+
     /// Uses a compact section heading and explicit title/divider offsets for dense dashboard panels.
     pub fn with_section_heading(mut self, style: TextStyle, title_y: f32, divider_y: f32) -> Self {
         self.title_style = Some(style);
@@ -144,6 +156,7 @@ impl Component for Panel {
         let title_style = self
             .title_style
             .unwrap_or_else(|| TextStyle::heading().with_color(colors.text));
+        let title_x = self.title_x.unwrap_or_else(|| theme.spacing(2));
         let title_y = self.title_y.unwrap_or_else(|| theme.spacing(1));
         if let Some(icon) = self.icon {
             let icon_y = if has_title {
@@ -165,7 +178,7 @@ impl Component for Panel {
         } else if has_title {
             painter.styled_text(
                 &self.title,
-                self.bounds.x + theme.spacing(2),
+                self.bounds.x + title_x,
                 self.bounds.y + title_y,
                 title_style.with_align(TextAlign::Left),
             );
@@ -175,9 +188,9 @@ impl Component for Panel {
                 self.bounds.y + self.divider_y.unwrap_or_else(|| theme.spacing(2) + 16.0);
             painter.rounded_rect(
                 Rect::new(
-                    self.bounds.x + theme.spacing(2),
+                    self.bounds.x + title_x,
                     divider_y,
-                    (self.bounds.width - theme.spacing(2) * 2.0).max(0.0),
+                    (self.bounds.width - title_x * 2.0).max(0.0),
                     1.0,
                 ),
                 0.5,

@@ -654,7 +654,7 @@ impl SettingRow {
             *self.fitted.borrow_mut() = (
                 width,
                 ellipsize_text(&self.label, width, TextStyle::body(), context),
-                wrap_lines(&self.hint, width, TextStyle::small(), 3, context),
+                wrap_lines(&self.hint, width, TextStyle::small(), 6, context),
             );
         }
     }

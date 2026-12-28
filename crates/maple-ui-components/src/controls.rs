@@ -3,7 +3,7 @@ use std::any::Any;
 use maple_ui_core::{
     AccessibilityNode, AccessibilityRole, Color, Component, ComponentId, ComponentSize, Easing,
     FontWeight, GradientAxis, GradientStop, Key, Modifiers, Painter, Point, Rect, Size, TextAlign,
-    TextStyle, Transition, UiContext, UiEvent,
+    TextStyle, ThemePalette, Transition, UiContext, UiEvent,
 };
 
 fn focus_border(context: &UiContext, focused: bool, hovered: bool, disabled: bool) -> Color {
@@ -735,6 +735,14 @@ enum ToggleKind {
     Check,
     Switch,
 }
+/// The filled part of a control: pale while nothing can be changed, so that it does not look like a choice.
+fn fill_color(colors: &ThemePalette, disabled: bool) -> Color {
+    if disabled {
+        mix_color(colors.raised, colors.primary, 0.35)
+    } else {
+        colors.primary
+    }
+}
 struct Toggle {
     id: ComponentId,
     bounds: Rect,
@@ -843,6 +851,7 @@ impl Toggle {
         } else {
             theme.colors.border
         };
+        let on = fill_color(&theme.colors, self.disabled);
         match self.kind {
             ToggleKind::Check => {
                 let box_rect = Rect::new(
@@ -854,7 +863,7 @@ impl Toggle {
                 painter.rounded_rect(
                     box_rect,
                     3.0,
-                    mix_color(theme.colors.raised, theme.colors.primary, progress),
+                    mix_color(theme.colors.raised, on, progress),
                     border,
                 );
                 if self.checked {
@@ -884,7 +893,7 @@ impl Toggle {
                 painter.rounded_rect(
                     track,
                     8.0,
-                    mix_color(theme.colors.raised, theme.colors.primary, progress),
+                    mix_color(theme.colors.raised, on, progress),
                     border,
                 );
                 let knob_x = track.x + 2.0 + 14.0 * progress;
@@ -1235,7 +1244,7 @@ impl Component for Slider {
         painter.rounded_rect(
             Rect::new(track.x, track.y, track.width * fraction, track.height),
             2.0,
-            theme.colors.primary,
+            fill_color(&theme.colors, self.disabled),
             Color::TRANSPARENT,
         );
         painter.rounded_rect(
@@ -1246,8 +1255,12 @@ impl Component for Slider {
                 10.0,
             ),
             5.0,
-            theme.colors.text,
-            theme.colors.primary,
+            if self.disabled {
+                theme.colors.muted
+            } else {
+                theme.colors.text
+            },
+            fill_color(&theme.colors, self.disabled),
         );
     }
     fn as_any(&self) -> &dyn Any {
@@ -2299,25 +2312,15 @@ impl Component for Tabs {
                 true
             }
             UiEvent::PointerMoved { position } => {
-                self.hovered = self
-                    .bounds
-                    .contains(position)
-                    .then(|| {
-                        (((position.x - self.bounds.x) / self.bounds.width.max(1.0))
-                            * self.labels.len() as f32)
-                            .floor() as usize
-                    })
-                    .map(|index| index.min(self.labels.len().saturating_sub(1)));
+                self.hovered = (self.bounds.contains(position) && !self.labels.is_empty())
+                    .then(|| self.tab_at(position.x, context));
                 self.hovered.is_some()
             }
             UiEvent::PointerDown {
                 position,
                 button: 0,
             } if self.bounds.contains(position) && !self.labels.is_empty() && !self.disabled => {
-                let index = (((position.x - self.bounds.x) / self.bounds.width.max(1.0))
-                    * self.labels.len() as f32)
-                    .floor() as usize;
-                self.select(index, context);
+                self.select(self.tab_at(position.x, context), context);
                 true
             }
             UiEvent::KeyDown {
@@ -2374,15 +2377,20 @@ impl Component for Tabs {
         if self.labels.is_empty() {
             return;
         }
-        let width = self.bounds.width / self.labels.len() as f32;
+        let edges = self.edges(context);
         let selected = self
             .indicator
             .value(context.time_seconds())
             .clamp(0.0, self.labels.len().saturating_sub(1) as f32);
+        // Between two tabs while it moves, also in width.
+        let (from, part) = (selected.floor() as usize, selected.fract());
+        let to = (from + 1).min(self.labels.len() - 1);
+        let left = edges[from] + (edges[to] - edges[from]) * part;
+        let right = edges[from + 1] + (edges[to + 1] - edges[from + 1]) * part;
         let indicator = Rect::new(
-            self.bounds.x + width * selected,
+            left + 1.0,
             self.bounds.y + 1.0,
-            (width - 2.0).max(0.0),
+            (right - left - 2.0).max(0.0),
             (self.bounds.height - 2.0).max(0.0),
         );
         painter.rounded_rect(
@@ -2395,9 +2403,9 @@ impl Component for Tabs {
             if self.hovered == Some(index) && index != self.selected && !self.disabled {
                 painter.rounded_rect(
                     Rect::new(
-                        self.bounds.x + width * index as f32 + 1.0,
+                        edges[index] + 1.0,
                         self.bounds.y + 1.0,
-                        (width - 2.0).max(0.0),
+                        (edges[index + 1] - edges[index] - 2.0).max(0.0),
                         (self.bounds.height - 2.0).max(0.0),
                     ),
                     theme.corner_radius(0),
@@ -2407,7 +2415,7 @@ impl Component for Tabs {
             }
             painter.styled_text(
                 label,
-                self.bounds.x + width * (index as f32 + 0.5),
+                (edges[index] + edges[index + 1]) * 0.5,
                 self.bounds.y + (self.bounds.height - 11.0) / 2.0,
                 TextStyle::body()
                     .with_color(if self.disabled {
@@ -2435,6 +2443,39 @@ impl Component for Tabs {
 }
 
 impl Tabs {
+    /// Where the tabs begin, and the end of the last one. Every name gets the same room at its sides, so a long
+    /// name does not touch its neighbour; if the names do not fit, all tabs are equally wide.
+    fn edges(&self, context: &UiContext) -> Vec<f32> {
+        let style = TextStyle::body().with_weight(FontWeight::Bold);
+        let names: Vec<f32> = self
+            .labels
+            .iter()
+            .map(|label| context.measure_text(label, style).advance)
+            .collect();
+        let count = self.labels.len().max(1) as f32;
+        let spare = (self.bounds.width - names.iter().sum::<f32>()) / count;
+        let mut edges = Vec::with_capacity(names.len() + 1);
+        let mut x = self.bounds.x;
+        edges.push(x);
+        for name in names {
+            x += if spare >= 4.0 {
+                name + spare
+            } else {
+                self.bounds.width / count
+            };
+            edges.push(x);
+        }
+        edges
+    }
+
+    fn tab_at(&self, x: f32, context: &UiContext) -> usize {
+        self.edges(context)
+            .iter()
+            .skip(1)
+            .position(|edge| x < *edge)
+            .unwrap_or(self.labels.len().saturating_sub(1))
+    }
+
     fn select(&mut self, index: usize, context: &UiContext) {
         if self.labels.is_empty() {
             return;
@@ -4191,6 +4232,48 @@ mod tests {
                 .selected_index(),
             2
         );
+    }
+
+    #[test]
+    fn long_tab_names_get_as_much_room_at_their_sides_as_short_ones() {
+        let mut tree = UiTree::new(400.0, 80.0, 1.0);
+        let mut tabs = Tabs::new(ComponentId(36), ["All", "HUD", "Movement", "Utility"]);
+        tabs.set_bounds(Rect::new(10.0, 10.0, 300.0, 28.0));
+        tree.add(None, Box::new(tabs)).unwrap();
+        let context = tree.context();
+        let tabs = tree.component::<Tabs>(ComponentId(36)).unwrap();
+        let edges = tabs.edges(context);
+        assert_eq!(edges.len(), 5);
+        assert!((edges[4] - 310.0).abs() < 0.01, "the tabs fill the row");
+        assert!(edges[3] - edges[2] > edges[1] - edges[0] + 10.0);
+        for (index, pair) in edges.windows(2).enumerate() {
+            assert_eq!(tabs.tab_at((pair[0] + pair[1]) * 0.5, context), index);
+        }
+        assert_eq!(tabs.tab_at(500.0, context), 3);
+    }
+
+    #[test]
+    fn a_disabled_switch_is_paler_than_one_that_can_be_changed() {
+        use maple_ui_render::{CommandBuffer, DrawCommand};
+        let track = |disabled: bool| {
+            let mut tree = UiTree::new(220.0, 80.0, 1.0);
+            let mut switch = Switch::new(ComponentId(40), "Option");
+            switch.set_bounds(Rect::new(10.0, 10.0, 180.0, 28.0));
+            switch.set_checked(true);
+            switch.set_disabled(disabled);
+            tree.add(None, Box::new(switch)).unwrap();
+            let mut commands = CommandBuffer::default();
+            tree.paint(&mut commands);
+            commands
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    DrawCommand::RoundedRect { fill, .. } => Some(*fill),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_ne!(track(true), track(false));
     }
 
     #[test]
