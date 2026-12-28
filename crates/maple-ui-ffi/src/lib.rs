@@ -4265,7 +4265,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
 }
 
 /// Returns to a page of the Mods screen: a feature's index, -1 for the list, -2 for the appearance options,
-/// -3 for the profiles, -4 for the key binds.
+/// -3 for the profiles, -4 for the key binds, -5 for the waypoints.
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsOpen(
     _env: JNIEnv<'_>,
@@ -4282,7 +4282,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     }));
 }
 
-/// Fills the profiles (-3) or key binds (-4) page of the Mods screen; see `ModsScreen::set_page_state`.
+/// Fills the profiles (-3), key binds (-4) or waypoints (-5) page of the Mods screen; see `ModsScreen::set_page_state`.
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeModsSetPageState(
     mut env: JNIEnv<'_>,

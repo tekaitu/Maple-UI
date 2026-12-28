@@ -729,6 +729,7 @@ pub struct ColorSwatch {
     label: String,
     color: Color,
     open: bool,
+    cycles: bool,
     focused: bool,
     pressed: bool,
     disabled: bool,
@@ -742,11 +743,17 @@ impl ColorSwatch {
             label: label.into(),
             color,
             open: false,
+            cycles: false,
             focused: false,
             pressed: false,
             disabled: false,
             activations: 0,
         }
+    }
+    /// Only the color, for a small button that goes on to the next one with every press.
+    pub fn cycling(mut self) -> Self {
+        self.cycles = true;
+        self
     }
     pub fn set_color(&mut self, color: Color) {
         self.color = color;
@@ -783,7 +790,14 @@ impl Component for ColorSwatch {
             role: AccessibilityRole::Button,
             label: self.label.clone(),
             value: Some(self.code()),
-            hint: Some("Opens the color picker".into()),
+            hint: Some(
+                if self.cycles {
+                    "Changes to the next color"
+                } else {
+                    "Opens the color picker"
+                }
+                .into(),
+            ),
             enabled: !self.disabled,
             selected: false,
             expanded: self.open,
@@ -844,7 +858,11 @@ impl Component for ColorSwatch {
         );
         painter.rounded_rect(
             Rect::new(
-                self.bounds.x + 6.0,
+                if self.cycles {
+                    self.bounds.x + (self.bounds.width - 14.0) * 0.5
+                } else {
+                    self.bounds.x + 6.0
+                },
                 self.bounds.y + (self.bounds.height - 10.0) * 0.5,
                 14.0,
                 10.0,
@@ -853,6 +871,9 @@ impl Component for ColorSwatch {
             self.color,
             colors.muted,
         );
+        if self.cycles {
+            return;
+        }
         draw_label(
             painter,
             &self.code(),
