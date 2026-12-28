@@ -13,7 +13,7 @@ use std::{
 use maple_ui_components::{
     Button, ButtonStyle, CardAction, CardGrid, ColorPicker, ColorSwatch, Container, Dialog,
     DialogAction, Dropdown, EmptyState, GridCard, HostPreview, NavigationItem, NavigationList,
-    Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs,
+    Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs, TextField,
 };
 use maple_ui_core::{
     Align, Color, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, Justify, Key,
@@ -667,6 +667,7 @@ impl ModsScreen {
             "TOGGLE" => (30.0, 20.0),
             "SLIDER" => (112.0, 22.0),
             "COLOR" => (82.0, 22.0),
+            "TEXT" => (150.0, 22.0),
             _ => (112.0, 22.0),
         };
         let component: Box<dyn Component> = match setting.kind.as_str() {
@@ -692,6 +693,13 @@ impl ModsScreen {
                 let mut swatch = ColorSwatch::new(control, label, parse_maple_color(&value));
                 swatch.set_open(self.editing_color.as_ref() == Some(&setting.key));
                 Box::new(swatch)
+            }
+            // The host sends the hint for an empty field where other options have their unit.
+            "TEXT" => {
+                let mut field = TextField::new(control, setting.unit.clone())
+                    .with_max_chars(setting.max.max(1.0) as usize);
+                field.set_value(value.clone());
+                Box::new(field)
             }
             _ => Box::new(
                 Dropdown::new(control, setting.choices.iter().map(String::as_str))
@@ -886,6 +894,11 @@ impl ModsScreen {
                     dropdown.set_selected(at.unwrap_or(0));
                 }
                 dropdown.set_disabled(!active);
+            } else if let Some(field) = self.tree.component_mut::<TextField>(control) {
+                if differs {
+                    field.set_value(value);
+                }
+                field.set_disabled(!active);
             } else if let Some(swatch) = self.tree.component_mut::<ColorSwatch>(control) {
                 let color = parse_maple_color(&value);
                 swatch.set_color(color);
@@ -922,6 +935,12 @@ impl ModsScreen {
                 self.tree.component::<ColorPicker>(PICKER)?.color(),
             )),
             "COLOR" => None,
+            "TEXT" => Some(
+                self.tree
+                    .component::<TextField>(control)?
+                    .value()
+                    .to_owned(),
+            ),
             _ => self
                 .tree
                 .component::<Dropdown>(control)?
@@ -1119,7 +1138,12 @@ impl ModsScreen {
             };
             let setting = &mut self.settings[index];
             // Colors compare as written by the host, which may use lower case.
-            if !setting.active || value.eq_ignore_ascii_case(&setting.value) {
+            let same = if setting.kind == "COLOR" {
+                value.eq_ignore_ascii_case(&setting.value)
+            } else {
+                value == setting.value
+            };
+            if !setting.active || same {
                 continue;
             }
             self.pending
@@ -1469,6 +1493,30 @@ mod tests {
         assert_eq!(events(&mut screen), ["page\tmods"]);
         assert!(press(&mut screen, 256));
         assert_eq!(events(&mut screen), ["navigate\tdone"]);
+    }
+
+    #[test]
+    fn typing_in_a_text_option_sends_every_change() {
+        let mut screen = screen();
+        let mut words = setting("words", "TEXT", "ab");
+        words.max = 4.0;
+        open_first(&mut screen, vec![words]);
+        click_id(&mut screen, option_ids(0).1);
+        screen.text(",".into());
+        screen.text(" ".into());
+        screen.text("c".into());
+        assert_eq!(
+            events(&mut screen),
+            ["setting\twords\tab,", "setting\twords\tab, "],
+            "and stops at the longest text allowed"
+        );
+        press(&mut screen, 259);
+        assert_eq!(events(&mut screen), ["setting\twords\tab,"]);
+        screen.text("C".into());
+        screen.settings[0].value = "x".into();
+        screen.show_values();
+        let field = screen.tree.component::<TextField>(option_ids(0).1);
+        assert_eq!(field.unwrap().value(), "x", "a reset reaches the field");
     }
 
     #[test]
