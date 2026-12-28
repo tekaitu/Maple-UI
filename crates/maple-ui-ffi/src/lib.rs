@@ -91,6 +91,36 @@ const DIVIDER: ComponentId = ComponentId(73);
 const GLYPH_ICON: ComponentId = ComponentId(74);
 const MAPLE_IMAGE: ComponentId = ComponentId(75);
 
+/// Number of colours in the host palette; both ends of the JNI contract check it.
+const PALETTE_LEN: usize = 23;
+
+/// Maps the host's flat palette onto theme roles, so every native screen follows the player's chosen Maple theme.
+fn theme_from_palette(palette: &[i32]) -> Theme {
+    let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
+    let mut theme = Theme {
+        radius: [
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_CONTROL,
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_CARD,
+            maple_ui_core::website_tokens::MINECRAFT_RADIUS_PANEL,
+        ],
+        ..Theme::default()
+    };
+    theme.colors.background = color(13);
+    theme.colors.surface = color(1);
+    theme.colors.raised = color(2);
+    theme.colors.border = color(3);
+    theme.colors.border_focus = color(4);
+    theme.colors.text = color(5);
+    theme.colors.muted = color(6);
+    theme.colors.primary = color(7);
+    theme.colors.primary_hover = color(8);
+    theme.colors.primary_pressed = color(9);
+    theme.colors.selected = color(10);
+    theme.colors.danger = color(11);
+    theme.colors.disabled = color(0);
+    theme
+}
+
 /// JNI adapter for the host-neutral `HostTextMeasurer.measure(String,float,int):float[]` contract.
 struct JniTextMeasurer {
     vm: JavaVM,
@@ -2618,7 +2648,7 @@ impl Session {
         text_measurer: Option<Arc<dyn TextMeasurer>>,
         data: DashboardData,
     ) -> Self {
-        if data.geometry.len() == 72 && data.palette.len() == 22 {
+        if data.geometry.len() == 72 && data.palette.len() == PALETTE_LEN {
             return Self::dashboard_from_shared_spec(width, height, scale, text_measurer, data);
         }
         Self::dashboard_legacy(width, height, scale, text_measurer, data)
@@ -2667,26 +2697,7 @@ impl Session {
             )
         };
         let color = |index: usize| maple_ui_core::Color(palette[index] as u32);
-        let mut theme = Theme {
-            radius: [
-                maple_ui_core::website_tokens::MINECRAFT_RADIUS_CONTROL,
-                maple_ui_core::website_tokens::MINECRAFT_RADIUS_CARD,
-                maple_ui_core::website_tokens::MINECRAFT_RADIUS_PANEL,
-            ],
-            ..Theme::default()
-        };
-        theme.colors.background = color(13);
-        theme.colors.surface = color(1);
-        theme.colors.raised = color(2);
-        theme.colors.border = color(3);
-        theme.colors.border_focus = color(4);
-        theme.colors.text = color(5);
-        theme.colors.muted = color(6);
-        theme.colors.primary = color(7);
-        theme.colors.primary_hover = color(8);
-        theme.colors.primary_pressed = color(9);
-        theme.colors.selected = color(10);
-        theme.colors.danger = color(11);
+        let theme = theme_from_palette(&palette);
         let panel_radius = theme.corner_radius(2);
 
         let mut tree = UiTree::new(width, height, scale);
@@ -2749,7 +2760,7 @@ impl Session {
 
         let mut quick = StatusLabel::new(QUICK, "QUICK ACCESS")
             .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
-            .with_color(color(6));
+            .with_color(color(22));
         quick.set_bounds(rect(2));
         tree.add(None, Box::new(quick)).unwrap();
 
@@ -2757,16 +2768,7 @@ impl Session {
         let mut seen_actions = HashMap::new();
         for (index, action) in quick_actions.into_iter().take(4).enumerate() {
             let id = ComponentId(110 + index as u64);
-            let mut card = ActionCard::new(
-                id,
-                action.icon,
-                action.title,
-                if action.enabled {
-                    action.description
-                } else {
-                    "Unavailable on this adapter".to_owned()
-                },
-            );
+            let mut card = ActionCard::new(id, action.icon, action.title, action.description);
             card.set_disabled(!action.enabled);
             card.set_bounds(rect(3 + index));
             tree.add(None, Box::new(card)).unwrap();
@@ -2812,7 +2814,7 @@ impl Session {
 
         let mut featured_heading = StatusLabel::new(FEATURED_HEADING, "FEATURED SERVERS")
             .with_style(TextStyle::small().with_weight(maple_ui_core::FontWeight::Medium))
-            .with_color(color(6));
+            .with_color(color(22));
         featured_heading.set_bounds(rect(14));
         if rect(14).width > 0.0 && rect(14).height > 0.0 {
             tree.add(None, Box::new(featured_heading)).unwrap();
@@ -3013,11 +3015,7 @@ impl Session {
                         id,
                         action.icon,
                         action.title.clone(),
-                        if action.enabled {
-                            action.description.clone()
-                        } else {
-                            "Unavailable on this adapter".to_owned()
-                        },
+                        action.description.clone(),
                     )),
                 )
                 .unwrap();
@@ -3578,7 +3576,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    3
+    4
 }
 
 #[no_mangle]
@@ -3659,7 +3657,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
             || icon_count != 4
             || enabled_count != 4
             || geometry_len != 72
-            || palette_len != 22
+            || palette_len != PALETTE_LEN
         {
             return None;
         }
@@ -3759,33 +3757,19 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
             || ids.len() > 2048
             || geometry_len != ids.len() * 4
             || state_len != ids.len()
-            || palette_len != 22
+            || palette_len != PALETTE_LEN
         {
             return None;
         }
         let mut geometry_values = vec![0.0_f32; geometry_len];
         let mut state_values = vec![0_i32; state_len];
-        let mut palette_values = vec![0_i32; palette_len];
         env.get_float_array_region(&geometry, 0, &mut geometry_values)
             .ok()?;
         env.get_int_array_region(&states, 0, &mut state_values)
             .ok()?;
+        let mut palette_values = [0_i32; PALETTE_LEN];
         env.get_int_array_region(&palette, 0, &mut palette_values)
             .ok()?;
-        let color = |index: usize| maple_ui_core::Color(palette_values[index] as u32);
-        let mut theme = Theme::maple_graphite();
-        theme.colors.background = color(13);
-        theme.colors.surface = color(1);
-        theme.colors.raised = color(2);
-        theme.colors.border = color(3);
-        theme.colors.border_focus = color(4);
-        theme.colors.text = color(5);
-        theme.colors.muted = color(6);
-        theme.colors.primary = color(7);
-        theme.colors.primary_hover = color(8);
-        theme.colors.primary_pressed = color(9);
-        theme.colors.selected = color(10);
-        theme.colors.danger = color(11);
         let items = ids
             .into_iter()
             .zip(labels)
@@ -3814,7 +3798,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
                 width as f32,
                 height as f32,
                 scale,
-                theme,
+                theme_from_palette(&palette_values),
                 Some(Arc::new(JniTextMeasurer { vm, callback })),
                 items,
                 (selected >= 0).then_some(selected as usize),
@@ -5325,6 +5309,7 @@ mod tests {
                     0xFF78A487u32 as i32,
                     0xF5E25303u32 as i32,
                     0x38FFFFFFu32 as i32,
+                    0xFFA5A09Bu32 as i32,
                 ],
             },
         );
@@ -5388,7 +5373,7 @@ mod tests {
                 quick_actions: dashboard_actions(),
                 featured: Vec::new(),
                 geometry: vec![0.0; 72],
-                palette: vec![0; 22],
+                palette: vec![0; 23],
             },
         );
 
@@ -5400,5 +5385,17 @@ mod tests {
             .tree
             .component::<Divider>(ComponentId(126))
             .is_none());
+    }
+
+    #[test]
+    fn hud_editor_follows_the_host_palette() {
+        let palette: Vec<i32> = (0..PALETTE_LEN as i32)
+            .map(|index| 0x7F00_0000 | index)
+            .collect();
+        let theme = theme_from_palette(&palette);
+        let session = Session::hud_editor(640.0, 360.0, 2.0, theme, None, Vec::new(), None);
+        let editor = session.hud_editor.as_ref().unwrap();
+        assert_eq!(editor.tree.context().theme().colors.surface.0, 0x7F00_0001);
+        assert_eq!(editor.tree.context().theme().colors.text.0, 0x7F00_0005);
     }
 }
