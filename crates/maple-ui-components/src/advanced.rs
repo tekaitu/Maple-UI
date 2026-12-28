@@ -1246,7 +1246,11 @@ impl Component for SearchableMultiSelect {
         let popup = self.popup(c);
         let progress = self.progress.value(c.time_seconds());
         let h = popup.height * progress;
-        p.backdrop_blur(Rect::new(popup.x, popup.y, popup.width, h), 5.0);
+        p.backdrop_blur(
+            Rect::new(popup.x, popup.y, popup.width, h),
+            5.0,
+            t.corner_radius(0),
+        );
         p.shadow(
             Rect::new(popup.x, popup.y, popup.width, h),
             t.corner_radius(0),

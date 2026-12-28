@@ -9,12 +9,12 @@ Minecraft screen lifecycle.
 
 `Painter::linear_gradient` accepts two to eight normalized, ordered stops. The command stream
 uses opcode 10 and keeps coordinates in logical GUI units. `Painter::backdrop_blur` emits opcode
-9. Hosts that do not support blur may omit it without changing layout or input behavior.
+9. Hosts that do not support blur may omit it without changing layout or input behavior. The command ends
+with the corner radius of the surface, so that the blur keeps inside rounded corners.
 
-The 1.21.11 adapter snapshots only a bounded requested region, runs Minecraft's `post/box_blur`
-shader in two passes, and draws the resulting texture behind the surface. The adapter caps its
-per-frame target pool at 16 regions and its cached blur chains at eight radii. Temporary textures
-belong to the adapter session and are released when that screen session closes. The screen-level
+The 1.21.11 adapter copies the screen once per frame, runs Minecraft's `post/box_blur` shader over the
+copy in two passes, and draws the part behind each surface from it. It keeps at most four blur radii.
+The copies belong to the adapter session and are released when that screen closes. The screen-level
 background remains owned by Minecraft and Maple; the component framework never replaces it.
 
 ## Text input

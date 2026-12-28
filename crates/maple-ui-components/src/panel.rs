@@ -120,10 +120,10 @@ impl Component for Panel {
     fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
         let theme = context.theme();
         let colors = theme.colors;
-        if self.blur_radius > 0.0 {
-            painter.backdrop_blur(self.bounds, self.blur_radius);
-        }
         let radius = self.radius.unwrap_or_else(|| theme.corner_radius(2));
+        if self.blur_radius > 0.0 {
+            painter.backdrop_blur(self.bounds, self.blur_radius, radius);
+        }
         if self.shadow_spread > 0.0 {
             painter.shadow(self.bounds, radius, self.shadow_spread, colors.shadow);
         }

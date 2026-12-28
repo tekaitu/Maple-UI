@@ -34,6 +34,7 @@ pub enum DrawCommand {
     BackdropBlur {
         rect: Rect,
         radius: f32,
+        corner: f32,
     },
     Icon {
         id: u32,
@@ -143,10 +144,15 @@ impl CommandBuffer {
                         put_u32(&mut out, stop.color.0);
                     }
                 }
-                DrawCommand::BackdropBlur { rect, radius } => {
+                DrawCommand::BackdropBlur {
+                    rect,
+                    radius,
+                    corner,
+                } => {
                     out.push(9);
                     put_rect(&mut out, *rect);
                     put_f32(&mut out, *radius);
+                    put_f32(&mut out, *corner);
                 }
                 DrawCommand::Icon { id, rect, color } => {
                     out.push(6);
@@ -289,15 +295,18 @@ impl Painter for CommandBuffer {
         }
     }
 
-    fn backdrop_blur(&mut self, rect: Rect, radius: f32) {
-        if [rect.x, rect.y, rect.width, rect.height, radius]
+    fn backdrop_blur(&mut self, rect: Rect, radius: f32, corner: f32) {
+        if [rect.x, rect.y, rect.width, rect.height, radius, corner]
             .into_iter()
             .all(f32::is_finite)
             && !rect.is_empty()
             && (0.5..=32.0).contains(&radius)
         {
-            self.commands
-                .push(DrawCommand::BackdropBlur { rect, radius });
+            self.commands.push(DrawCommand::BackdropBlur {
+                rect,
+                radius,
+                corner: corner.max(0.0),
+            });
         }
     }
 
@@ -477,7 +486,7 @@ mod tests {
             ],
             GradientAxis::Horizontal,
         );
-        commands.backdrop_blur(Rect::new(4.0, 5.0, 30.0, 16.0), 7.5);
+        commands.backdrop_blur(Rect::new(4.0, 5.0, 30.0, 16.0), 7.5, 6.0);
 
         assert!(matches!(
             commands.commands().first(),
@@ -504,7 +513,8 @@ mod tests {
             ],
             GradientAxis::Vertical,
         );
-        commands.backdrop_blur(Rect::new(0.0, 0.0, 10.0, 10.0), f32::NAN);
+        commands.backdrop_blur(Rect::new(0.0, 0.0, 10.0, 10.0), f32::NAN, 0.0);
+        commands.backdrop_blur(Rect::new(0.0, 0.0, 10.0, 10.0), 4.0, f32::NAN);
         assert!(commands.commands().is_empty());
     }
 

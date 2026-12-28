@@ -808,8 +808,14 @@ impl HudEditorState {
             .filter(|(other, candidate)| *other != index && !candidate.removed)
             .map(|(_, candidate)| candidate.bounds)
             .collect::<Vec<_>>();
+        let name_height = self
+            .tree
+            .component::<HudWidget>(ComponentId(2000 + index as u64))
+            .and_then(|widget| widget.name_top())
+            .map_or(0.0, |top| item.bounds.y - top);
         let toolbar = hud_toolbar_bounds(
             item.bounds,
+            name_height,
             toolbar_width,
             toolbar_height,
             width,
@@ -1505,8 +1511,13 @@ impl HudEditorState {
                 .find(|(_, item)| !item.removed && item.bounds.contains(point))
                 .map(|(index, _)| index);
             if let Some(index) = index {
+                if self.selected != Some(index) {
+                    self.pending.push_back(format!("select\t{index}"));
+                }
                 self.selected = Some(index);
                 self.sync_selection();
+                let viewport = self.tree.context().viewport();
+                self.layout(viewport.width, viewport.height);
                 let id = ComponentId(2000 + index as u64);
                 self.tree.focus_component(id);
                 let context = self.tree.context().clone();
@@ -2197,8 +2208,10 @@ fn hud_rect_overlap(a: Rect, b: Rect) -> f32 {
 }
 
 /// Mirrors the Minecraft adapter's compact selection toolbar placement order and collision scoring.
+/// `name_height` is the space above the widget that its name takes.
 fn hud_toolbar_bounds(
     widget: Rect,
+    name_height: f32,
     toolbar_width: f32,
     toolbar_height: f32,
     screen_width: f32,
@@ -2229,11 +2242,18 @@ fn hud_toolbar_bounds(
         ),
         Rect::new(
             center_x,
-            widget.y - toolbar_height - gap,
+            widget.y - toolbar_height - gap.max(name_height + 2.0),
             toolbar_width,
             toolbar_height,
         ),
     ];
+    // The screen's edge can push the toolbar back onto the name.
+    let named = Rect::new(
+        widget.x,
+        widget.y - name_height,
+        widget.width,
+        widget.height + name_height,
+    );
     let mut best = Rect::default();
     let mut best_score = f32::INFINITY;
     for candidate in candidates {
@@ -2246,7 +2266,7 @@ fn hud_toolbar_bounds(
         let bounded = Rect::new(x, y, toolbar_width, toolbar_height);
         let overlap = obstacles
             .iter()
-            .fold(hud_rect_overlap(bounded, widget), |total, obstacle| {
+            .fold(hud_rect_overlap(bounded, named), |total, obstacle| {
                 total + hud_rect_overlap(bounded, *obstacle)
             });
         let score = overlap * 10.0 + (x - candidate.x).abs() + (y - candidate.y).abs();
@@ -4122,7 +4142,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    9
+    10
 }
 
 #[no_mangle]
@@ -5074,6 +5094,7 @@ mod tests {
     fn hud_selection_toolbar_matches_fallback_placement_and_avoids_neighbor_widgets() {
         let toolbar = hud_toolbar_bounds(
             Rect::new(8.0, 8.0, 56.0, 16.0),
+            0.0,
             69.0,
             19.0,
             480.0,
@@ -5081,6 +5102,18 @@ mod tests {
             &[Rect::new(8.0, 28.0, 110.0, 16.0)],
         );
         assert_eq!(toolbar, Rect::new(70.0, 6.5, 69.0, 19.0));
+    }
+
+    #[test]
+    fn hud_selection_toolbar_goes_above_the_name_when_there_is_no_other_place() {
+        let widget = Rect::new(200.0, 100.0, 60.0, 16.0);
+        let around = [
+            Rect::new(100.0, 90.0, 96.0, 40.0),
+            Rect::new(264.0, 90.0, 96.0, 40.0),
+            Rect::new(150.0, 120.0, 160.0, 40.0),
+        ];
+        let toolbar = hud_toolbar_bounds(widget, 14.0, 85.0, 19.0, 480.0, 270.0, &around);
+        assert!(toolbar.y + toolbar.height <= widget.y - 14.0, "{toolbar:?}");
     }
 
     fn click(session: &mut Session, bounds: Rect) {
@@ -5559,6 +5592,44 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(list.width > 100.0 && list.height > 36.0, "{list:?}");
+    }
+
+    #[test]
+    fn a_removed_hud_widget_leaves_its_place_to_the_one_shown_there() {
+        let item = |id: &str, x: f32, removed: bool| HudEditorItem {
+            id: id.into(),
+            label: id.into(),
+            bounds: Rect::new(x, 90.0, 54.0, 18.0),
+            enabled: true,
+            removed,
+            locked: false,
+            group: 0,
+        };
+        let mut session = Session::hud_editor(
+            640.0,
+            360.0,
+            2.0,
+            Theme::maple_graphite(),
+            None,
+            vec![item("fps", 80.0, false), item("combo", 70.0, true)],
+            None,
+            HUD_FEATURES_ALL,
+        );
+        let alone = session.render(600.0, 20.0);
+        assert_eq!(
+            session.render(72.0, 98.0),
+            alone,
+            "no outline for what is not shown"
+        );
+        click(&mut session, Rect::new(90.0, 92.0, 10.0, 10.0));
+        let editor = session.hud_editor.as_mut().unwrap();
+        assert_eq!(editor.selected, Some(0));
+        let toolbar = editor.tree.component::<Panel>(HUD_ACTION_PANEL).unwrap();
+        assert!(toolbar.bounds().x >= 0.0, "{:?}", toolbar.bounds());
+        let selects = std::iter::from_fn(|| editor.poll())
+            .filter(|event| event.starts_with("select"))
+            .count();
+        assert_eq!(selects, 1);
     }
 
     #[test]
