@@ -170,7 +170,8 @@ impl ModsScreen {
                     part(index, 1),
                     "Next color",
                     parse_maple_color(&point.color),
-                ),
+                )
+                .cycling(),
                 LayoutItem::fixed(24.0, 20.0),
             );
             let (label, icon) = if point.shown {
