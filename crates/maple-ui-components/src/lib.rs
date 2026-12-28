@@ -12,7 +12,8 @@ pub use action_card::ActionCard;
 pub use advanced::{
     Breadcrumbs, ColorPicker, Divider, EmptyState, ExpandableSection, Icon, Image, KeyChord,
     KeybindCapture, LoadingIndicator, NavigationItem, NavigationList, ProgressBar, RadioGroup,
-    SearchableMultiSelect, SectionHeader, SegmentedControl, ToastCenter, ToastTone, VirtualList,
+    RowContent, RowValue, SearchableMultiSelect, SectionHeader, SegmentedControl, ToastCenter,
+    ToastTone, VirtualList,
 };
 pub use button::{Button, ButtonStyle, IconButton, InteractionState};
 pub use controls::{
