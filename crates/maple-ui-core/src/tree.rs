@@ -554,53 +554,22 @@ impl UiTree {
         let main_available = axis_main(layout.axis, inner.width, inner.height);
         let mut cross_available = axis_cross(layout.axis, inner.width, inner.height);
         let gap = layout.gap.max(0.0);
-        let mut sizes = Vec::with_capacity(children.len());
-        let mut fixed_total = 0.0;
-        let mut fill_min_total = 0.0;
-        for child in &children {
-            let child_index = self.node_index(*child).unwrap();
-            let measured = self.nodes[child_index]
-                .component
-                .measure(Size::new(inner.width, inner.height), &self.context);
-            let item = self.nodes[child_index].item;
-            let dim = if layout.axis == crate::Axis::Horizontal {
-                item.width
-            } else {
-                item.height
-            };
-            let base = match dim {
-                Dimension::Fill(_) => axis_main(layout.axis, item.min.width, item.min.height),
-                other => resolve_dimension(
-                    other,
-                    axis_main(layout.axis, measured.width, measured.height),
-                    main_available,
-                ),
-            };
-            let base = constrain(
-                base,
-                axis_main(layout.axis, item.min.width, item.min.height),
-                axis_main(layout.axis, item.max.width, item.max.height),
-            );
-            if matches!(dim, Dimension::Fill(_)) {
-                fill_min_total += base;
-            } else {
-                fixed_total += base;
-            }
-            sizes.push((base, measured, item));
-        }
+        let mut sizes = self.child_sizes(&children, layout, Size::new(inner.width, inner.height));
         let gaps_total = gap * children.len().saturating_sub(1) as f32;
-        distribute_fill(
-            &mut sizes,
-            layout.axis,
-            (main_available - fixed_total - gaps_total - fill_min_total).max(0.0),
-        );
-        let content_main = sizes.iter().map(|(size, _, _)| *size).sum::<f32>() + gaps_total;
-        let max_scroll = (content_main - main_available).max(0.0);
+        let extent =
+            |sizes: &[ChildSize]| sizes.iter().map(|(size, _, _)| *size).sum::<f32>() + gaps_total;
         // Reserve a narrow content gutter only when an overlay scrollbar is present.
         // This keeps right-aligned values clear without wasting space in short lists.
-        if layout.scrollable && max_scroll > 0.0 {
+        if layout.scrollable && extent(&sizes) > main_available {
             cross_available = (cross_available - SCROLLBAR_GUTTER).max(0.0);
+            // Text may need another line in the narrower column.
+            if layout.axis == crate::Axis::Vertical {
+                let narrower = Size::new(cross_available, inner.height);
+                sizes = self.child_sizes(&children, layout, narrower);
+            }
         }
+        let content_main = extent(&sizes);
+        let max_scroll = (content_main - main_available).max(0.0);
         let scroll = if layout.scrollable {
             self.nodes[index].scroll_offset.clamp(0.0, max_scroll)
         } else {
@@ -660,6 +629,45 @@ impl UiTree {
             self.layout_node(*child, child_bounds);
             cursor += main + gap + extra_gap;
         }
+    }
+
+    /// Size along the container's axis, measured size and layout item of each child, with free space shared out.
+    fn child_sizes(
+        &self,
+        children: &[ComponentId],
+        layout: ContainerLayout,
+        available: Size,
+    ) -> Vec<ChildSize> {
+        let main_available = axis_main(layout.axis, available.width, available.height);
+        let mut sizes = Vec::with_capacity(children.len());
+        let mut taken = layout.gap.max(0.0) * children.len().saturating_sub(1) as f32;
+        for child in children {
+            let node = &self.nodes[self.node_index(*child).unwrap()];
+            let measured = node.component.measure(available, &self.context);
+            let item = node.item;
+            let dim = if layout.axis == crate::Axis::Horizontal {
+                item.width
+            } else {
+                item.height
+            };
+            let base = match dim {
+                Dimension::Fill(_) => axis_main(layout.axis, item.min.width, item.min.height),
+                other => resolve_dimension(
+                    other,
+                    axis_main(layout.axis, measured.width, measured.height),
+                    main_available,
+                ),
+            };
+            let base = constrain(
+                base,
+                axis_main(layout.axis, item.min.width, item.min.height),
+                axis_main(layout.axis, item.max.width, item.max.height),
+            );
+            taken += base;
+            sizes.push((base, measured, item));
+        }
+        distribute_fill(&mut sizes, layout.axis, (main_available - taken).max(0.0));
+        sizes
     }
 
     fn move_focus(&mut self, backwards: bool) -> bool {
@@ -1136,9 +1144,12 @@ fn constrain(value: f32, min: f32, max: f32) -> f32 {
     value.max(min.max(0.0)).min(max.max(min.max(0.0)))
 }
 
+/// Main-axis size, measured size and layout item of a child.
+type ChildSize = (f32, Size, LayoutItem);
+
 /// Distributes extra main-axis space among fill children while respecting maximum sizes.
 /// Space rejected by a capped child is offered to the remaining fill children.
-fn distribute_fill(sizes: &mut [(f32, Size, LayoutItem)], axis: crate::Axis, mut remaining: f32) {
+fn distribute_fill(sizes: &mut [ChildSize], axis: crate::Axis, mut remaining: f32) {
     while remaining > f32::EPSILON {
         let total_weight = sizes
             .iter()

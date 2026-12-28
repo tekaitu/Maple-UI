@@ -164,6 +164,7 @@ pub struct TextField {
     hovered: bool,
     disabled: bool,
     search: bool,
+    search_icon: Option<u32>,
     size: ComponentSize,
     scroll_x: f32,
 }
@@ -183,9 +184,15 @@ impl TextField {
             hovered: false,
             disabled: false,
             search: false,
+            search_icon: None,
             size: ComponentSize::Standard,
             scroll_x: 0.0,
         }
+    }
+    /// Uses a host icon for the magnifier of a search field instead of the text symbol.
+    pub fn with_search_icon(mut self, icon: u32) -> Self {
+        self.search_icon = Some(icon);
+        self
     }
     pub fn search(id: ComponentId, placeholder: impl Into<String>) -> Self {
         let mut field = Self::new(id, placeholder);
@@ -523,7 +530,19 @@ impl Component for TextField {
             self.disabled,
         );
         let icon_width = if self.search { 12.0 } else { 0.0 };
-        if self.search {
+        if let (true, Some(icon)) = (self.search, self.search_icon) {
+            const SIZE: f32 = 9.0;
+            painter.icon(
+                icon,
+                Rect::new(
+                    self.bounds.x + 7.0,
+                    self.bounds.y + (self.bounds.height - SIZE) / 2.0,
+                    SIZE,
+                    SIZE,
+                ),
+                context.theme().colors.muted,
+            );
+        } else if self.search {
             draw_label(
                 painter,
                 "⌕",
