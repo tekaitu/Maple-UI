@@ -108,6 +108,8 @@ pub struct Theme {
     pub control_height: f32,
     pub metrics: ComponentMetrics,
     pub text: TextStyle,
+    /// Off: every transition ends at once.
+    pub animations: bool,
 }
 
 impl Theme {
@@ -146,6 +148,7 @@ impl Theme {
             control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
             metrics: ComponentMetrics::maple(),
             text: TextStyle::body(),
+            animations: true,
         }
     }
 
@@ -184,6 +187,7 @@ impl Theme {
             control_height: website_tokens::MINECRAFT_CONTROLS_HEIGHTS_STANDARD,
             metrics: ComponentMetrics::maple(),
             text: TextStyle::body(),
+            animations: true,
         }
     }
 

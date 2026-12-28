@@ -1042,7 +1042,7 @@ impl SearchableMultiSelect {
         self.progress.set_target(
             if v { 1.0 } else { 0.0 },
             c.time_seconds(),
-            0.16,
+            c.transition(0.16),
             Easing::EaseOutCubic,
         );
     }
@@ -1437,7 +1437,7 @@ impl Component for SegmentedControl {
                     transition.set_target(
                         if index == segment { 1.0 } else { 0.0 },
                         c.time_seconds(),
-                        0.12,
+                        c.transition(0.12),
                         Easing::EaseOutCubic,
                     );
                 }
@@ -1729,7 +1729,7 @@ impl ExpandableSection {
         self.progress.set_target(
             if v { 1.0 } else { 0.0 },
             c.time_seconds(),
-            0.16,
+            c.transition(0.16),
             Easing::EaseOutCubic,
         )
     }
@@ -3151,7 +3151,7 @@ impl Component for ToastCenter {
                         item.transition.set_target(
                             1.0,
                             c.time_seconds(),
-                            0.18,
+                            c.transition(0.18),
                             Easing::EaseOutCubic,
                         )
                     }
