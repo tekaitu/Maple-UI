@@ -9,8 +9,14 @@ use std::{
 };
 
 use jni::{
-    objects::{GlobalRef, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue},
-    sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE},
+    objects::{
+        GlobalRef, JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JObjectArray,
+        JString, JValue,
+    },
+    sys::{
+        jboolean, jbyteArray, jdouble, jfloat, jfloatArray, jint, jintArray, jlong, jstring,
+        JNI_FALSE, JNI_TRUE,
+    },
     JNIEnv, JavaVM,
 };
 use maple_ui_components::{
@@ -27,6 +33,7 @@ use maple_ui_core::{
     FontMetrics, Key, LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle,
     TextureHandle, Theme, UiEvent, UiTree,
 };
+use maple_ui_cosmetics::Cosmetic;
 use maple_ui_render::CommandBuffer;
 use maple_ui_scenery::{self as scenery, Scenery};
 
@@ -4150,7 +4157,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    11
+    12
 }
 
 /// There is one background in the game, so its state is kept here and goes on when the player comes back to it.
@@ -4587,6 +4594,143 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         Err(reason) => env
             .new_string(reason)
             .map_or(std::ptr::null_mut(), JString::into_raw),
+    }
+}
+
+static COSMETICS: OnceLock<Mutex<HashMap<i64, Arc<Cosmetic>>>> = OnceLock::new();
+fn cosmetics() -> &'static Mutex<HashMap<i64, Arc<Cosmetic>>> {
+    COSMETICS.get_or_init(Mutex::default)
+}
+/// Without keeping the others waiting: a picture can take a few milliseconds to copy.
+fn cosmetic(id: jlong) -> Option<Arc<Cosmetic>> {
+    cosmetics().lock().ok()?.get(&id).cloned()
+}
+
+/// Reads the files of a cosmetic; see `maple_ui_cosmetics::load`. Takes a moment: call it away from the game's own thread. What is
+/// wrong with the files is thrown as an `IllegalArgumentException`. The result stays until `nativeFreeCosmetic`.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeLoadCosmetic(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    model: JByteArray<'_>,
+    picture: JByteArray<'_>,
+    kind: JString<'_>,
+) -> jlong {
+    let bytes = |array: &JByteArray<'_>| {
+        if array.is_null() {
+            Ok(None)
+        } else {
+            env.convert_byte_array(array).map(Some)
+        }
+    };
+    let (Ok(model), Ok(picture)) = (bytes(&model), bytes(&picture)) else {
+        return 0;
+    };
+    let Ok(kind) = env.get_string(&kind).map(String::from) else {
+        return 0;
+    };
+    let loaded =
+        catch_unwind(|| maple_ui_cosmetics::load(model.as_deref(), picture.as_deref(), &kind))
+            .unwrap_or_else(|_| Err("the cosmetic could not be read".into()));
+    match loaded {
+        Ok(loaded) => {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            cosmetics().lock().map_or(0, |mut cosmetics| {
+                cosmetics.insert(id, Arc::new(loaded));
+                id
+            })
+        }
+        Err(reason) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", reason);
+            0
+        }
+    }
+}
+
+/// The width and height of the picture and whether it is see-through, then for each part: bone, motion and number of corners.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCosmeticLayout(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jintArray {
+    let Some(cosmetic) = cosmetic(id) else {
+        return std::ptr::null_mut();
+    };
+    let picture = &cosmetic.picture;
+    let mut layout = vec![
+        picture.width as jint,
+        picture.height as jint,
+        jint::from(picture.see_through()),
+    ];
+    for part in &cosmetic.parts {
+        layout.extend([
+            part.bone as jint,
+            part.motion as jint,
+            (part.corners.len() / maple_ui_cosmetics::CORNER) as jint,
+        ]);
+    }
+    env.new_int_array(layout.len() as jint)
+        .and_then(|array| {
+            env.set_int_array_region(&array, 0, &layout)?;
+            Ok(array.into_raw())
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// For each part the 3 numbers of its hinge, followed by its corners.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCosmeticCorners(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jfloatArray {
+    let Some(cosmetic) = cosmetic(id) else {
+        return std::ptr::null_mut();
+    };
+    let numbers: Vec<f32> = cosmetic
+        .parts
+        .iter()
+        .flat_map(|part| part.hinge.iter().chain(&part.corners))
+        .copied()
+        .collect();
+    env.new_float_array(numbers.len() as jint)
+        .and_then(|array| {
+            env.set_float_array_region(&array, 0, &numbers)?;
+            Ok(array.into_raw())
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Copies the pixels of the picture into a direct buffer of exactly that size: red, green, blue and opacity.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCosmeticPixels(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    out: JByteBuffer<'_>,
+) -> jboolean {
+    let copied = cosmetic(id).and_then(|cosmetic| {
+        let pixels = &cosmetic.picture.pixels;
+        if env.get_direct_buffer_capacity(&out).ok()? != pixels.len() {
+            return None;
+        }
+        let address = env.get_direct_buffer_address(&out).ok()?;
+        // SAFETY: Java holds the buffer during this call, it has room for exactly these bytes, and nothing else knows them yet.
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), address, pixels.len()) };
+        Some(())
+    });
+    jboolean::from(copied.is_some())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeFreeCosmetic(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) {
+    if let Ok(mut cosmetics) = cosmetics().lock() {
+        cosmetics.remove(&id);
     }
 }
 

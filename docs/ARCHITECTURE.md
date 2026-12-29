@@ -22,6 +22,7 @@ maple-ui-components   maple-ui-render
 | `maple-ui-core` | geometry, component lifecycle, tree, layout, events, focus, theme values, text styles/measurement contracts, animation | Minecraft/Fabric/JVM types, drawing APIs, screen lifecycle |
 | `maple-ui-components` | reusable widget behavior and painting through the core `Painter` contract | host APIs, direct native calls, version-specific policies |
 | `maple-ui-render` | generic draw commands, clipping/layer data, compact command encoding | a graphics backend, Minecraft mappings, Java classes |
+| `maple-ui-cosmetics` | reading and checking the files of cosmetics, and their shape at rest | textures, players, movement with the player, downloads |
 | `maple-ui-ffi` | optional JNI session ownership, host text-measurement callback bridge, showcase composition | reusable framework policy or Minecraft classes |
 
 Maple Client's Java adapter owns Minecraft screen lifecycle, Minecraft input translation, actual `GuiGraphics` rendering, `Font` integration, resource reload hooks, and optional native library loading. The showcase remains isolated as a test/demo screen. `MapleDashboardScreen` and `HudEditorScreen` use Maple-UI in production; other production screens continue to use `MapleComponentKit` as their migration fallback.
@@ -67,6 +68,10 @@ Horizontal/vertical gradients are optional painter calls and are encoded additiv
 The optional JNI adapter exposes an opaque `long` session handle. Operations include create, destroy, resize, frame, render, mouse, pointer move, scroll, text, key, focus query, dashboard snapshots, HUD widget/settings synchronization, host action polling, and showcase diagnostics. Rust owns no Java local references beyond a call; the text callback is held as a `GlobalRef` until its session is destroyed. The host callback descriptor is `measure(String, float, int): float[]`, returning `[advance, lineHeight]`. The first float is logical horizontal advance; the second is the logical line box. The callback runs synchronously during measurement, not once per draw command.
 
 JNI is optional and belongs only in `maple-ui-ffi`. A host without JNI can use core, components, and render directly. Missing native libraries leave Maple Client's ordinary launch path available.
+
+### Cosmetics
+
+`nativeLoadCosmetic(model, picture, kind)` reads one cosmetic beside the game, on a thread of the host's choice, and returns a handle. The host asks for the layout (numbers per part: bone, motion, corners), the corners themselves and the picture as RGBA bytes, then frees the handle. A file that is damaged, too large or not supported raises an `IllegalArgumentException` with the reason. Every group and cube is already turned and moved, and in the axes of the game's player model, so the host only moves each part with its bone and draws it. Nothing is called per frame.
 
 ## Minecraft version compatibility
 

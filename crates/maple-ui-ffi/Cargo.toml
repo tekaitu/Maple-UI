@@ -14,6 +14,7 @@ maple-ui-core.workspace = true
 maple-ui-render.workspace = true
 maple-ui-components.workspace = true
 maple-ui-scenery.workspace = true
+maple-ui-cosmetics.workspace = true
 jni.workspace = true
 
 # macOS copies pictures through its own command line, so that its library still links without Apple's frameworks.

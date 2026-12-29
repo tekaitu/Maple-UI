@@ -11,6 +11,7 @@ maple-ui-core          tree, lifecycle, layout, events, text contracts, themes, 
 maple-ui-render        backend-neutral draw commands and JNI transport encoding
 maple-ui-components    reusable panels, buttons, inputs, selectors, lists, menus and dialogs
 maple-ui-scenery       movement of the title background: layers, lights and leaves as plain quads, without dependencies
+maple-ui-cosmetics     reads Blockbench models and PNG pictures of cosmetics into corners that a game can draw
 maple-ui-ffi           optional JNI session owner and Minecraft showcase composition
 ```
 
