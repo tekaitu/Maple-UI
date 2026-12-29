@@ -41,6 +41,8 @@ fn kind(rust_type: &str) -> &'static str {
         "JString" => "String",
         "JIntArray" => "int[]",
         "JFloatArray" => "float[]",
+        "JByteArray" => "byte[]",
+        "JByteBuffer" => "ByteBuffer",
         "JObjectArray" => "String[]",
         "JObject" => "HostTextMeasurer",
         other => panic!("add {other} to the JNI contract"),
