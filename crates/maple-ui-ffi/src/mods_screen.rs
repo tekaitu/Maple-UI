@@ -12,8 +12,9 @@ use std::{
 
 use maple_ui_components::{
     Button, ButtonStyle, CardAction, CardGrid, ColorPicker, ColorSwatch, Container, Dialog,
-    DialogAction, Dropdown, EmptyState, GridCard, HostPreview, NavigationItem, NavigationList,
-    Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs, TextField, ThemeGallery,
+    DialogAction, Dropdown, EmptyState, FeatureIcon, GridCard, HostPreview, NavigationItem,
+    NavigationList, Panel, Paragraph, SearchField, SettingRow, Slider, Switch, Tabs, TextField,
+    ThemeGallery,
 };
 use maple_ui_core::{
     Align, Color, Component, ComponentId, ComponentSize, ContainerLayout, Dimension, Justify, Key,
@@ -42,6 +43,7 @@ const SUBTITLE: ComponentId = ComponentId(11);
 const BACK: ComponentId = ComponentId(12);
 const CLOSE: ComponentId = ComponentId(13);
 const FAVORITE: ComponentId = ComponentId(14);
+const PAGE_ICON: ComponentId = ComponentId(15);
 const FILTERS: ComponentId = ComponentId(20);
 const TAB_WIDTH: f32 = 52.0;
 const MIN_TAB_WIDTH: f32 = 48.0;
@@ -437,6 +439,10 @@ impl ModsScreen {
     fn build_header(&mut self, title: &str, back: bool) {
         if back {
             self.add_icon_button(HEADER, BACK, "Back to all mods", ICON_BACK);
+        }
+        if let Page::Mod(index) = self.page {
+            let icon = FeatureIcon::new(PAGE_ICON, self.mods[index].icon);
+            self.add(HEADER, icon, LayoutItem::fixed(28.0, 28.0));
         }
         self.add_container(
             HEADER,

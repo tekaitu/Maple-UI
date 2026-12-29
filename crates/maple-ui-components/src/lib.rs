@@ -18,7 +18,9 @@ pub use advanced::{
     ToastTone, VirtualList,
 };
 pub use button::{Button, ButtonStyle, IconButton, InteractionState};
-pub use cards::{CardAction, CardGrid, ColorSwatch, GridCard, HostPreview, Paragraph, SettingRow};
+pub use cards::{
+    CardAction, CardGrid, ColorSwatch, FeatureIcon, GridCard, HostPreview, Paragraph, SettingRow,
+};
 pub use controls::{
     Checkbox, Container, ContextMenu, Dialog, DialogAction, Dropdown, HudWidgetRow, ScrollList,
     SearchField, SearchableDropdown, SelectionRow, Slider, StatusLabel, Switch, Tabs, TextField,

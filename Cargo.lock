@@ -512,6 +512,7 @@ dependencies = [
  "maple-ui-components",
  "maple-ui-core",
  "maple-ui-render",
+ "maple-ui-scenery",
 ]
 
 [[package]]
@@ -520,6 +521,10 @@ version = "0.1.0"
 dependencies = [
  "maple-ui-core",
 ]
+
+[[package]]
+name = "maple-ui-scenery"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"

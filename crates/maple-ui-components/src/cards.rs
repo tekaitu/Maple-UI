@@ -10,6 +10,60 @@ use crate::controls::{draw_label, ellipsize_text, fade_color};
 
 const ICON_SETTINGS: u32 = 8;
 const ICON_STAR: u32 = 18;
+/// The host keeps a large picture of every feature's icon in two inks, numbered from these: lines and details.
+const LARGE_ICON_LINES: u32 = 1000;
+const LARGE_ICON_DETAILS: u32 = 2000;
+
+fn paint_large_icon(
+    painter: &mut dyn Painter,
+    icon: u32,
+    rect: Rect,
+    lines: Color,
+    details: Color,
+) {
+    painter.icon(LARGE_ICON_LINES + icon, rect, lines);
+    painter.icon(LARGE_ICON_DETAILS + icon, rect, details);
+}
+
+/// The large icon of a feature, for example beside its name.
+pub struct FeatureIcon {
+    id: ComponentId,
+    bounds: Rect,
+    icon: u32,
+}
+impl FeatureIcon {
+    pub fn new(id: ComponentId, icon: u32) -> Self {
+        Self {
+            id,
+            bounds: Rect::default(),
+            icon,
+        }
+    }
+}
+impl Component for FeatureIcon {
+    fn id(&self) -> ComponentId {
+        self.id
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn handle_event(&mut self, _: UiEvent, _: &UiContext) -> bool {
+        false
+    }
+    fn paint(&self, painter: &mut dyn Painter, context: &UiContext) {
+        let colors = context.theme().colors;
+        paint_large_icon(painter, self.icon, self.bounds, colors.text, colors.primary);
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
 
 /// One entry of a [`CardGrid`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +110,7 @@ impl CardGrid {
     const BAR: f32 = 22.0;
     const GEAR: f32 = 22.0;
     const STAR: f32 = 18.0;
+    const ICON: f32 = 36.0;
 
     pub fn new(id: ComponentId) -> Self {
         Self {
@@ -405,19 +460,24 @@ impl Component for CardGrid {
                     Color::TRANSPARENT,
                 );
             }
-            let extent = 22.0;
-            painter.icon(
+            paint_large_icon(
+                painter,
                 card.icon,
                 Rect::new(
-                    bounds.x + (bounds.width - extent) * 0.5,
-                    bounds.y + (bounds.height - Self::BAR - extent) * 0.5,
-                    extent,
-                    extent,
+                    bounds.x + (bounds.width - Self::ICON) * 0.5,
+                    bounds.y + (bounds.height - Self::BAR - Self::ICON) * 0.5,
+                    Self::ICON,
+                    Self::ICON,
                 ),
                 if card.on || hovered {
                     colors.text
                 } else {
                     colors.muted
+                },
+                if card.on || hovered {
+                    colors.primary
+                } else {
+                    fade_color(colors.primary, 0.75)
                 },
             );
             let ink = if card.on {
@@ -1059,7 +1119,7 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, DrawCommand::Icon { .. }))
             .count();
-        assert!(icons <= 20, "{icons} icons for at most nine visible cards");
+        assert!(icons <= 30, "{icons} icons for at most nine visible cards");
     }
 
     #[test]

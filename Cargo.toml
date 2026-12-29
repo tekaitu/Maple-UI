@@ -4,6 +4,7 @@ members = [
     "crates/maple-ui-core",
     "crates/maple-ui-render",
     "crates/maple-ui-components",
+    "crates/maple-ui-scenery",
     "crates/maple-ui-ffi",
 ]
 
@@ -17,4 +18,5 @@ license-file = "LICENSE"
 maple-ui-core = { path = "crates/maple-ui-core" }
 maple-ui-render = { path = "crates/maple-ui-render" }
 maple-ui-components = { path = "crates/maple-ui-components" }
+maple-ui-scenery = { path = "crates/maple-ui-scenery" }
 jni = "0.21.1"
