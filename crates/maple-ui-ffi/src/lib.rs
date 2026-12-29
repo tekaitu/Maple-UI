@@ -28,6 +28,7 @@ use maple_ui_core::{
     TextureHandle, Theme, UiEvent, UiTree,
 };
 use maple_ui_render::CommandBuffer;
+use maple_ui_scenery::{self as scenery, Scenery};
 
 mod clipboard;
 mod mods_screen;
@@ -4149,7 +4150,45 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    10
+    11
+}
+
+/// There is one background in the game, so its state is kept here and goes on when the player comes back to it.
+static SCENERY: OnceLock<Mutex<(Scenery, [f32; scenery::MAX_QUADS * scenery::QUAD])>> =
+    OnceLock::new();
+
+/// Fills `out` with the quads of the next frame and returns their number; see `maple_ui_scenery`.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeSceneryFrame(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jfloat,
+    height: jfloat,
+    seconds: jfloat,
+    pointer_x: jfloat,
+    pointer_y: jfloat,
+    out: JFloatArray<'_>,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut state = SCENERY
+            .get_or_init(|| {
+                Mutex::new((
+                    Scenery::default(),
+                    [0.0; scenery::MAX_QUADS * scenery::QUAD],
+                ))
+            })
+            .lock()
+            .ok()?;
+        let (scene, quads) = &mut *state;
+        let count = scene.frame(width, height, seconds, (pointer_x, pointer_y), quads);
+        // An array that is too short raises a Java exception.
+        env.set_float_array_region(&out, 0, &quads[..count * scenery::QUAD])
+            .ok()?;
+        Some(count as jint)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
 }
 
 #[no_mangle]
