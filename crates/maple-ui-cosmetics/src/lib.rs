@@ -3,10 +3,17 @@
 //! The files come from the network, so sizes are limited and nothing in them can panic. The host keeps the result, moves the
 //! parts with the player and draws them. Shapes look as they do in Blockbench, where the player faces north.
 
+mod compiler;
 mod model;
 mod picture;
+mod runtime_package;
 
+pub use compiler::{
+    compile_blockbench, load_runtime_model, CompiledRuntimeModel, COMPILER_VERSION,
+    RUNTIME_MODEL_FORMAT, RUNTIME_MODEL_VERSION,
+};
 pub use picture::Picture;
+pub use runtime_package::{load_runtime_package, RuntimeAttachment, RuntimeCosmeticPackage};
 
 /// Numbers per corner: x, y, z in blocks from where the [`Bone`] turns, u, v, and the direction the side faces. The axes are those
 /// of the game's player model: x to the player's left, y down, z to the back. A side has 4 corners; someone

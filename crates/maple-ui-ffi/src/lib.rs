@@ -33,11 +33,12 @@ use maple_ui_core::{
     FontMetrics, Key, LayoutItem, Modifiers, Padding, Point, Rect, Size, TextMeasurer, TextStyle,
     TextureHandle, Theme, UiEvent, UiTree,
 };
-use maple_ui_cosmetics::Cosmetic;
+use maple_ui_cosmetics::{Cosmetic, RuntimeAttachment};
 use maple_ui_render::CommandBuffer;
 use maple_ui_scenery::{self as scenery, Scenery};
 
 mod clipboard;
+mod cosmetic_runtime;
 mod mods_screen;
 use mods_screen::{opaque_hex, ModEntry, ModsScreen, MOD_NUMBERS, MOD_STRINGS};
 
@@ -4157,7 +4158,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    12
+    14
 }
 
 /// There is one background in the game, so its state is kept here and goes on when the player comes back to it.
@@ -4597,12 +4598,18 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     }
 }
 
-static COSMETICS: OnceLock<Mutex<HashMap<i64, Arc<Cosmetic>>>> = OnceLock::new();
-fn cosmetics() -> &'static Mutex<HashMap<i64, Arc<Cosmetic>>> {
+struct LoadedNativeCosmetic {
+    cosmetic: Cosmetic,
+    attachment: Option<RuntimeAttachment>,
+    preserved: Option<serde_json::Value>,
+}
+
+static COSMETICS: OnceLock<Mutex<HashMap<i64, Arc<LoadedNativeCosmetic>>>> = OnceLock::new();
+fn cosmetics() -> &'static Mutex<HashMap<i64, Arc<LoadedNativeCosmetic>>> {
     COSMETICS.get_or_init(Mutex::default)
 }
 /// Without keeping the others waiting: a picture can take a few milliseconds to copy.
-fn cosmetic(id: jlong) -> Option<Arc<Cosmetic>> {
+fn cosmetic(id: jlong) -> Option<Arc<LoadedNativeCosmetic>> {
     cosmetics().lock().ok()?.get(&id).cloned()
 }
 
@@ -4636,7 +4643,95 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         Ok(loaded) => {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             cosmetics().lock().map_or(0, |mut cosmetics| {
-                cosmetics.insert(id, Arc::new(loaded));
+                cosmetics.insert(
+                    id,
+                    Arc::new(LoadedNativeCosmetic {
+                        cosmetic: loaded,
+                        attachment: None,
+                        preserved: None,
+                    }),
+                );
+                id
+            })
+        }
+        Err(reason) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", reason);
+            0
+        }
+    }
+}
+
+/// Reads the immutable `maple-model-v1` representation and its separately stored PNG atlas.
+/// Raw Blockbench documents are rejected by this entry point.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeLoadRuntimeCosmetic(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    model: JByteArray<'_>,
+    picture: JByteArray<'_>,
+) -> jlong {
+    let (Ok(model), Ok(picture)) = (
+        env.convert_byte_array(&model),
+        env.convert_byte_array(&picture),
+    ) else {
+        return 0;
+    };
+    let loaded = catch_unwind(|| maple_ui_cosmetics::load_runtime_model(&model, &picture))
+        .unwrap_or_else(|_| Err("the runtime cosmetic could not be read".into()));
+    match loaded {
+        Ok(loaded) => {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            cosmetics().lock().map_or(0, |mut cosmetics| {
+                cosmetics.insert(
+                    id,
+                    Arc::new(LoadedNativeCosmetic {
+                        cosmetic: loaded,
+                        attachment: None,
+                        preserved: None,
+                    }),
+                );
+                id
+            })
+        }
+        Err(reason) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", reason);
+            0
+        }
+    }
+}
+
+/// Validates a complete immutable Website package and its content-addressed assets. The returned
+/// native handle owns the parsed Maple-UI geometry, texture, attachment, and render policy.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeLoadRuntimePackage(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    package: JByteArray<'_>,
+    model: JByteArray<'_>,
+    picture: JByteArray<'_>,
+) -> jlong {
+    let (Ok(package), Ok(model), Ok(picture)) = (
+        env.convert_byte_array(&package),
+        env.convert_byte_array(&model),
+        env.convert_byte_array(&picture),
+    ) else {
+        return 0;
+    };
+    let loaded =
+        catch_unwind(|| maple_ui_cosmetics::load_runtime_package(&package, &model, &picture))
+            .unwrap_or_else(|_| Err("the runtime package could not be read".into()));
+    match loaded {
+        Ok(loaded) => {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            cosmetics().lock().map_or(0, |mut cosmetics| {
+                cosmetics.insert(
+                    id,
+                    Arc::new(LoadedNativeCosmetic {
+                        cosmetic: loaded.cosmetic,
+                        attachment: Some(loaded.attachment),
+                        preserved: Some(loaded.preserved),
+                    }),
+                );
                 id
             })
         }
@@ -4657,13 +4752,13 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     let Some(cosmetic) = cosmetic(id) else {
         return std::ptr::null_mut();
     };
-    let picture = &cosmetic.picture;
+    let picture = &cosmetic.cosmetic.picture;
     let mut layout = vec![
         picture.width as jint,
         picture.height as jint,
         jint::from(picture.see_through()),
     ];
-    for part in &cosmetic.parts {
+    for part in &cosmetic.cosmetic.parts {
         layout.extend([
             part.bone as jint,
             part.motion as jint,
@@ -4689,6 +4784,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         return std::ptr::null_mut();
     };
     let numbers: Vec<f32> = cosmetic
+        .cosmetic
         .parts
         .iter()
         .flat_map(|part| part.hinge.iter().chain(&part.corners))
@@ -4702,6 +4798,41 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Normalized, Maple-UI-validated package attachment and rendering metadata. Legacy model loads
+/// return null; runtime-package callers must receive this before rendering.
+#[no_mangle]
+pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCosmeticRuntimeMetadata(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jstring {
+    let Some(loaded) = cosmetic(id) else {
+        return std::ptr::null_mut();
+    };
+    let Some(attachment) = loaded.attachment.clone() else {
+        return std::ptr::null_mut();
+    };
+    let value = serde_json::json!({
+        "packageVersion": attachment.package_version,
+        "cosmeticId": attachment.cosmetic_id,
+        "anchor": attachment.anchor,
+        "pivot": attachment.pivot,
+        "position": attachment.position,
+        "rotationDegrees": attachment.rotation_degrees,
+        "scale": attachment.scale,
+        "layer": attachment.layer,
+        "firstPerson": attachment.first_person,
+        "thirdPerson": attachment.third_person,
+        "multiplayer": attachment.multiplayer,
+        "armorPolicy": attachment.armor_policy,
+        "priority": attachment.priority,
+        "behavior": attachment.behavior,
+        "preserved": loaded.preserved,
+    });
+    env.new_string(value.to_string())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
 /// Copies the pixels of the picture into a direct buffer of exactly that size: red, green, blue and opacity.
 #[no_mangle]
 pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_nativeCosmeticPixels(
@@ -4711,7 +4842,7 @@ pub extern "system" fn Java_dev_mapleclient_client_nativeui_MapleUiNative_native
     out: JByteBuffer<'_>,
 ) -> jboolean {
     let copied = cosmetic(id).and_then(|cosmetic| {
-        let pixels = &cosmetic.picture.pixels;
+        let pixels = &cosmetic.cosmetic.picture.pixels;
         if env.get_direct_buffer_capacity(&out).ok()? != pixels.len() {
             return None;
         }

@@ -1,0 +1,131 @@
+name: Maple model compiler release
+
+on:
+  push:
+    branches:
+      - codex/maple-ui-mesh-geometry
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full Maple-UI commit SHA to build and publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 1
+      - name: Verify immutable revision
+        env:
+          REVISION: ${{ inputs.revision || github.sha }}
+        shell: bash
+        run: |
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install static Linux linker
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - name: Build pinned compiler
+        env:
+          MAPLE_UI_SOURCE_REVISION: ${{ inputs.revision || github.sha }}
+        run: cargo build --locked --release --target x86_64-unknown-linux-musl -p maple-ui-cosmetics
+      - name: Verify executable and write checksum
+        env:
+          REVISION: ${{ inputs.revision || github.sha }}
+        shell: bash
+        run: |
+          compiler="target/x86_64-unknown-linux-musl/release/maple-model-compiler"
+          test -x "$compiler"
+          test "$("$compiler" --version --json | jq -r .sourceRevision)" = "$REVISION"
+          if readelf -l "$compiler" | grep -q 'Requesting program interpreter'; then
+            echo 'Compiler must be statically linked for the Vercel Linux runtime.' >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$compiler" release-assets/maple-model-compiler-linux-x64
+          sha256sum release-assets/maple-model-compiler-linux-x64 > release-assets/maple-model-compiler-linux-x64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maple-ui-cosmetics-linux-x64
+          path: release-assets/*
+          if-no-files-found: error
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 1
+      - name: Verify immutable revision
+        env:
+          REVISION: ${{ inputs.revision || github.sha }}
+        shell: pwsh
+        run: |
+          if ($env:REVISION -notmatch '^[a-f0-9]{40}$') { throw 'Revision must be a full immutable commit SHA.' }
+          if ((git rev-parse HEAD).Trim() -ne $env:REVISION) { throw 'Checked out revision differs from requested revision.' }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Maple-UI runtime library
+        env:
+          MAPLE_UI_SOURCE_REVISION: ${{ inputs.revision || github.sha }}
+        run: cargo build --locked --release -p maple-ui-ffi
+      - name: Prepare runtime library and checksum
+        shell: pwsh
+        run: |
+          $source = 'target/release/maple_ui_ffi.dll'
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Maple-UI DLL was not built.' }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $target = 'release-assets/maple_ui_ffi-windows-x64.dll'
+          Copy-Item -LiteralPath $source -Destination $target
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+          Set-Content -NoNewline -Encoding ascii 'release-assets/maple_ui_ffi-windows-x64.dll.sha256' "$hash  maple_ui_ffi-windows-x64.dll"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maple-ui-cosmetics-windows-x64
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux-x64, windows-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: maple-ui-cosmetics-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify release files
+        run: |
+          test -s release-assets/maple-model-compiler-linux-x64
+          test -s release-assets/maple-model-compiler-linux-x64.sha256
+          test -s release-assets/maple_ui_ffi-windows-x64.dll
+          test -s release-assets/maple_ui_ffi-windows-x64.dll.sha256
+      - name: Publish immutable GitHub release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ inputs.revision || github.sha }}
+        shell: bash
+        run: |
+          tag="maple-ui-cosmetics-$REVISION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; immutable compiler assets are never replaced." >&2
+            exit 1
+          fi
+          gh release create "$tag" \
+            --target "$REVISION" \
+            --title "Maple UI cosmetics compiler $REVISION" \
+            --notes "Maple cosmetics compiler and runtime library built from commit $REVISION." \
+            release-assets/maple-model-compiler-linux-x64 \
+            release-assets/maple-model-compiler-linux-x64.sha256 \
+            release-assets/maple_ui_ffi-windows-x64.dll \
+            release-assets/maple_ui_ffi-windows-x64.dll.sha256

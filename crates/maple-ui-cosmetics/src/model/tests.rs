@@ -287,6 +287,155 @@ fn a_cape_hangs_like_the_one_of_the_game() {
 }
 
 #[test]
+fn mesh_faces_are_triangulated_for_the_game_quad_renderer() {
+    let mesh = json!({
+        "uuid": "mesh",
+        "type": "mesh",
+        "origin": [1, 2, 3],
+        "vertices": {"a": [0, 0, 0], "b": [4, 0, 0], "c": [0, 4, 0]},
+        "meshFaces": {"face": {
+            "vertices": ["a", "b", "c"],
+            "uv": {"a": [0, 0], "b": [16, 0], "c": [0, 16]},
+            "texture": "skin-texture",
+        }},
+    });
+    let mut file = model(json!([mesh]), json!(["mesh"]));
+    file["textures"][0]["uuid"] = json!("skin-texture");
+    let part = &read(&file, "other").parts[0];
+    assert_eq!(part.corners.len(), 4 * CORNER);
+    let mesh_uv = |corner: usize| {
+        let at = corner * CORNER;
+        [part.corners[at + 3], part.corners[at + 4]]
+    };
+    assert_eq!(mesh_uv(0), [0., 0.]);
+    assert_eq!(mesh_uv(1), [1., 0.]);
+    assert_eq!(mesh_uv(2), [0., 1.]);
+    assert_eq!(place(part, 2), place(part, 3));
+    assert_eq!(part.corners[5..8], [0., 0., 1.]);
+}
+
+#[test]
+fn mesh_quad_order_and_concave_triangulation_keep_the_full_area() {
+    let square = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]];
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                for d in 0..4 {
+                    let order = [a, b, c, d];
+                    if order.iter().copied().collect::<HashSet<_>>().len() != 4 {
+                        continue;
+                    }
+                    let mut corners: Vec<(Point, usize)> =
+                        order.iter().map(|index| (square[*index], *index)).collect();
+                    order_quad(&mut corners);
+                    let points: Vec<Point> = corners.iter().map(|(point, _)| *point).collect();
+                    let triangles = triangulate_polygon(&points).unwrap();
+                    let area = triangles
+                        .iter()
+                        .map(|triangle| {
+                            cross2(
+                                project(points[triangle[0]], 2),
+                                project(points[triangle[1]], 2),
+                                project(points[triangle[2]], 2),
+                            )
+                            .abs()
+                                * 0.5
+                        })
+                        .sum::<f32>();
+                    assert!((area - 16.0).abs() < 1e-4, "quad order {order:?}");
+                }
+            }
+        }
+    }
+
+    let concave = [
+        [0., 0., 0.],
+        [4., 0., 0.],
+        [4., 4., 0.],
+        [2., 2., 0.],
+        [0., 4., 0.],
+    ];
+    let triangles = triangulate_polygon(&concave).unwrap();
+    assert_eq!(triangles.len(), 3);
+    let area = triangles
+        .iter()
+        .map(|triangle| {
+            cross2(
+                project(concave[triangle[0]], 2),
+                project(concave[triangle[1]], 2),
+                project(concave[triangle[2]], 2),
+            )
+            .abs()
+                * 0.5
+        })
+        .sum::<f32>();
+    assert!((area - 12.0).abs() < 1e-4);
+
+    let collinear = [
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [4., 0., 0.],
+        [4., 4., 0.],
+        [0., 4., 0.],
+    ];
+    let triangles = triangulate_polygon(&collinear).unwrap();
+    assert_eq!(triangles.len(), 2);
+}
+
+#[test]
+fn malformed_mesh_polygons_and_excessive_geometry_are_refused() {
+    let crossing = [
+        [0., 0., 0.],
+        [4., 4., 0.],
+        [0., 4., 0.],
+        [4., 0., 0.],
+        [2., -1., 0.],
+    ];
+    assert!(triangulate_polygon(&crossing)
+        .unwrap_err()
+        .contains("self-intersects"));
+    let warped = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.5], [0., 4., 0.]];
+    assert!(triangulate_polygon(&warped)
+        .unwrap_err()
+        .contains("not planar"));
+
+    let missing = json!({
+        "uuid": "mesh",
+        "type": "mesh",
+        "vertices": {"a": [0, 0, 0], "b": [4, 0, 0], "c": [0, 4, 0]},
+        "faces": {"face": {"vertices": ["a", "b", "missing"]}},
+    });
+    let missing = model(json!([missing]), json!([])).to_string();
+    assert!(load(Some(missing.as_bytes()), None, "other")
+        .unwrap_err()
+        .contains("missing vertex"));
+
+    let ids: Vec<String> = (0..32).map(|index| format!("v{index}")).collect();
+    let mut vertices = Map::new();
+    for (index, id) in ids.iter().enumerate() {
+        let angle = std::f32::consts::TAU * index as f32 / ids.len() as f32;
+        vertices.insert(
+            id.clone(),
+            json!([4.0 * angle.cos(), 4.0 * angle.sin(), 0.0]),
+        );
+    }
+    let mut faces = Map::new();
+    for index in 0..32 {
+        faces.insert(format!("f{index}"), json!({"vertices": ids}));
+    }
+    let elements: Vec<Value> = (0..35)
+        .map(|index| json!({"uuid": format!("mesh-{index}"), "type": "mesh", "vertices": vertices, "faces": faces}))
+        .collect();
+    assert!(load(
+        Some(model(json!(elements), json!([])).to_string().as_bytes()),
+        None,
+        "other"
+    )
+    .unwrap_err()
+    .contains("too much mesh geometry"));
+}
+
+#[test]
 fn damaged_and_oversized_models_are_refused() {
     let fails = |file: &[u8]| load(Some(file), None, "hats").unwrap_err();
     fails(b"");
@@ -299,7 +448,7 @@ fn damaged_and_oversized_models_are_refused() {
         fails(&good.as_bytes()[..length]);
     }
     fails(
-        model(json!(vec![cube.clone(); MAX_CUBES + 1]), json!([]))
+        model(json!(vec![cube.clone(); MAX_ELEMENTS + 1]), json!([]))
             .to_string()
             .as_bytes(),
     );
