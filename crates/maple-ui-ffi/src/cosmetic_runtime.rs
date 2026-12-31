@@ -139,7 +139,7 @@ fn motion_name(motion: Motion) -> &'static str {
 mod tests {
     use super::*;
     use maple_ui_cosmetics::compile_blockbench;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let compiled = compile_blockbench(
@@ -147,25 +147,9 @@ mod tests {
             "hats",
         )
         .unwrap();
-        let package = json!({
-            "schema": "maple.cosmetic-package",
-            "schemaVersion": 1,
-            "packageVersion": format!("sha256:{}", "a".repeat(64)),
-            "cosmeticId": "fixture_hat",
-            "assets": {
-                "model": {"id": "runtime-model", "format": "maple-model-v1", "sha256": compiled.model_sha256,
-                    "byteLength": compiled.model_json.len(), "contentType": "application/vnd.maple.model+json"},
-                "textures": [{"id": "runtime-texture", "sha256": compiled.texture_sha256,
-                    "byteLength": compiled.texture_png.len(), "contentType": "image/png", "width": 32, "height": 32}]
-            },
-            "parts": [{"id": "main", "modelAssetId": "runtime-model", "textureAssetIds": ["runtime-texture"],
-                "anchor": "head_top", "transform": {"units": "model_pixel", "coordinateSpace": "anchor_local",
-                    "pivot": [1, 2, 3], "position": [4, 5, 6], "rotationDegrees": [7, 8, 9], "scale": [1, 1, 1]},
-                "render": {"layer": "cutout", "firstPerson": false, "thirdPerson": true, "multiplayer": true,
-                    "armorPolicy": "allow_under_armor", "priority": 0}, "behavior": {"type": "static_attachment"}}]
-        });
         (
-            serde_json::to_vec(&package).unwrap(),
+            include_bytes!("../../maple-ui-cosmetics/tests/fixtures/cosmetics/hat.package.json")
+                .to_vec(),
             compiled.model_json,
             compiled.texture_png,
         )
@@ -175,7 +159,7 @@ mod tests {
     fn c_boundary_returns_the_canonical_parsed_runtime_package() {
         let (package, model, texture) = fixture();
         let interpreted = interpret(&package, &model, &texture).unwrap();
-        assert_eq!(interpreted["cosmeticId"], "fixture_hat");
+        assert_eq!(interpreted["cosmeticId"], "fixture-hat");
         assert_eq!(interpreted["attachment"]["anchor"], "head_top");
         assert_eq!(interpreted["texture"]["width"], 32);
         assert_eq!(interpreted["parts"][0]["bone"], "head");
@@ -195,6 +179,6 @@ mod tests {
         package = serde_json::to_vec(&json).unwrap();
         assert!(interpret(&package, &model, &texture)
             .unwrap_err()
-            .contains("hash does not match"));
+            .contains("revision does not match"));
     }
 }
