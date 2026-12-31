@@ -1,0 +1,450 @@
+//! Validation for the Website-owned Maple cosmetic package envelope.
+//!
+//! Blockbench is parsed only by the compiler in `compiler`; runtime consumers pass the
+//! published package and its content-addressed assets here so attachment and rendering data
+//! are validated at the same native boundary as model geometry.
+
+use crate::{compiler::load_runtime_model, Cosmetic};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const MAX_PACKAGE_BYTES: usize = 1_000_000;
+const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeAttachment {
+    pub package_version: String,
+    pub cosmetic_id: String,
+    pub anchor: String,
+    pub pivot: [f32; 3],
+    pub position: [f32; 3],
+    pub rotation_degrees: [f32; 3],
+    pub scale: [f32; 3],
+    pub layer: String,
+    pub first_person: bool,
+    pub third_person: bool,
+    pub multiplayer: bool,
+    pub armor_policy: String,
+    pub priority: i32,
+    pub behavior: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeCosmeticPackage {
+    pub cosmetic: Cosmetic,
+    pub attachment: RuntimeAttachment,
+    /// Opaque, bounded hierarchy and animation metadata retained by the runtime format.
+    pub preserved: Value,
+}
+
+/// Validates the package-to-asset references and loads the one static package part currently
+/// published by the Website compiler. No Blockbench parsing happens in this function.
+pub fn load_runtime_package(
+    package_json: &[u8],
+    model_json: &[u8],
+    texture_png: &[u8],
+) -> Result<RuntimeCosmeticPackage, String> {
+    if package_json.is_empty() || package_json.len() > MAX_PACKAGE_BYTES {
+        return Err("the runtime package has an invalid size".into());
+    }
+    let package: Value = serde_json::from_slice(package_json)
+        .map_err(|error| format!("not a Maple cosmetic package: {error}"))?;
+    if package.get("schema").and_then(Value::as_str) != Some("maple.cosmetic-package")
+        || package.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+    {
+        return Err("unsupported Maple cosmetic package schema".into());
+    }
+    let package_version = package
+        .get("packageVersion")
+        .and_then(Value::as_str)
+        .filter(|value| value.starts_with("sha256:") && is_sha256(&value[7..]))
+        .ok_or("runtime package revision is invalid")?;
+    let cosmetic_id = package
+        .get("cosmeticId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 96)
+        .ok_or("runtime package cosmetic identity is invalid")?;
+    if model_json.is_empty() || model_json.len() > MAX_ASSET_BYTES {
+        return Err("the runtime model has an invalid size".into());
+    }
+    if texture_png.is_empty() || texture_png.len() > MAX_ASSET_BYTES {
+        return Err("the runtime texture has an invalid size".into());
+    }
+    let assets = package
+        .get("assets")
+        .and_then(Value::as_object)
+        .ok_or("runtime package assets are missing")?;
+    let model_ref = assets
+        .get("model")
+        .and_then(Value::as_object)
+        .ok_or("runtime package model reference is missing")?;
+    if model_ref.get("format").and_then(Value::as_str) != Some("maple-model-v1")
+        || model_ref.get("contentType").and_then(Value::as_str)
+            != Some("application/vnd.maple.model+json")
+        || model_ref.get("byteLength").and_then(Value::as_u64) != Some(model_json.len() as u64)
+    {
+        return Err("runtime model reference does not match its bytes".into());
+    }
+    let model_id = model_ref
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("runtime model asset id is missing")?;
+    let model_hash = model_ref
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|hash| is_sha256(hash))
+        .ok_or("runtime model hash is invalid")?;
+    if !constant_time_eq(model_hash, &sha256(model_json)) {
+        return Err("runtime model hash does not match its bytes".into());
+    }
+    let texture_refs = assets
+        .get("textures")
+        .and_then(Value::as_array)
+        .filter(|textures| textures.len() == 1)
+        .ok_or("static runtime package requires one texture atlas")?;
+    let texture_ref = texture_refs[0]
+        .as_object()
+        .ok_or("runtime texture reference is invalid")?;
+    if texture_ref.get("contentType").and_then(Value::as_str) != Some("image/png")
+        || texture_ref.get("byteLength").and_then(Value::as_u64) != Some(texture_png.len() as u64)
+    {
+        return Err("runtime texture reference does not match its bytes".into());
+    }
+    let texture_id = texture_ref
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("runtime texture asset id is missing")?;
+    let texture_hash = texture_ref
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|hash| is_sha256(hash))
+        .ok_or("runtime texture hash is invalid")?;
+    if !constant_time_eq(texture_hash, &sha256(texture_png)) {
+        return Err("runtime texture hash does not match its bytes".into());
+    }
+    let parts = package
+        .get("parts")
+        .and_then(Value::as_array)
+        .filter(|parts| parts.len() == 1)
+        .ok_or("static runtime package requires one configured part")?;
+    let part = parts[0]
+        .as_object()
+        .ok_or("runtime package part is invalid")?;
+    if part.get("modelAssetId").and_then(Value::as_str) != Some(model_id)
+        || !part
+            .get("textureAssetIds")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(texture_id)))
+    {
+        return Err("runtime package part references different assets".into());
+    }
+    let transform = part
+        .get("transform")
+        .and_then(Value::as_object)
+        .ok_or("runtime attachment transform is missing")?;
+    if transform.get("units").and_then(Value::as_str) != Some("model_pixel")
+        || transform.get("coordinateSpace").and_then(Value::as_str) != Some("anchor_local")
+    {
+        return Err("runtime attachment coordinate system is unsupported".into());
+    }
+    let pivot = read_vec3(transform.get("pivot"), "attachment pivot", 256.0)?;
+    let position = read_vec3(transform.get("position"), "attachment position", 256.0)?;
+    let rotation_degrees = read_vec3(
+        transform.get("rotationDegrees"),
+        "attachment rotation",
+        3600.0,
+    )?;
+    let scale = read_vec3(transform.get("scale"), "attachment scale", 16.0)?;
+    if scale.iter().any(|value| *value <= 0.0) {
+        return Err("runtime attachment scale must be positive".into());
+    }
+    let anchor = part
+        .get("anchor")
+        .and_then(Value::as_str)
+        .filter(|anchor| {
+            matches!(
+                *anchor,
+                "head"
+                    | "face"
+                    | "head_top"
+                    | "body"
+                    | "chest"
+                    | "back"
+                    | "left_shoulder"
+                    | "right_shoulder"
+                    | "left_arm"
+                    | "right_arm"
+                    | "left_wrist"
+                    | "right_wrist"
+                    | "waist"
+                    | "left_leg"
+                    | "right_leg"
+                    | "left_foot"
+                    | "right_foot"
+                    | "root"
+            )
+        })
+        .ok_or("runtime attachment anchor is invalid")?;
+    let render = part
+        .get("render")
+        .and_then(Value::as_object)
+        .ok_or("runtime rendering policy is missing")?;
+    let layer = render
+        .get("layer")
+        .and_then(Value::as_str)
+        .filter(|layer| matches!(*layer, "opaque" | "cutout" | "translucent" | "emissive"))
+        .ok_or("runtime rendering layer is invalid")?;
+    let armor_policy = render
+        .get("armorPolicy")
+        .and_then(Value::as_str)
+        .filter(|policy| {
+            matches!(
+                *policy,
+                "allow_under_armor" | "draw_over_armor" | "hide_when_armor"
+            )
+        })
+        .ok_or("runtime armor policy is invalid")?;
+    let first_person = read_bool(render.get("firstPerson"), "first-person visibility")?;
+    let third_person = read_bool(render.get("thirdPerson"), "third-person visibility")?;
+    let multiplayer = read_bool(render.get("multiplayer"), "multiplayer visibility")?;
+    let priority = render
+        .get("priority")
+        .and_then(Value::as_i64)
+        .filter(|priority| (-1000..=1000).contains(priority))
+        .ok_or("runtime rendering priority is invalid")? as i32;
+    let behavior = part
+        .get("behavior")
+        .and_then(Value::as_object)
+        .and_then(|behavior| behavior.get("type"))
+        .and_then(Value::as_str)
+        .filter(|behavior| *behavior == "static_attachment")
+        .ok_or("runtime package behavior is not supported by the static renderer")?;
+    let model: Value = serde_json::from_slice(model_json)
+        .map_err(|error| format!("not a Maple runtime model: {error}"))?;
+    let preserved = model
+        .get("preserved")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or("runtime hierarchy metadata is missing")?;
+    if serde_json::to_vec(&preserved)
+        .map_err(|_| "runtime hierarchy metadata is invalid")?
+        .len()
+        > 1_000_000
+    {
+        return Err("runtime hierarchy metadata exceeds 1 MB".into());
+    }
+    let cosmetic = load_runtime_model(model_json, texture_png)?;
+    Ok(RuntimeCosmeticPackage {
+        cosmetic,
+        preserved,
+        attachment: RuntimeAttachment {
+            package_version: package_version.to_owned(),
+            cosmetic_id: cosmetic_id.to_owned(),
+            anchor: anchor.to_owned(),
+            pivot,
+            position,
+            rotation_degrees,
+            scale,
+            layer: layer.to_owned(),
+            first_person,
+            third_person,
+            multiplayer,
+            armor_policy: armor_policy.to_owned(),
+            priority,
+            behavior: behavior.to_owned(),
+        },
+    })
+}
+
+fn read_vec3(value: Option<&Value>, label: &str, max: f32) -> Result<[f32; 3], String> {
+    let values = value
+        .and_then(Value::as_array)
+        .filter(|values| values.len() == 3)
+        .ok_or_else(|| format!("{label} must have three values"))?;
+    let mut result = [0.0; 3];
+    for (index, value) in values.iter().enumerate() {
+        let number = value
+            .as_f64()
+            .map(|number| number as f32)
+            .filter(|number| number.is_finite() && number.abs() <= max)
+            .ok_or_else(|| format!("{label} contains an invalid value"))?;
+        result[index] = number;
+    }
+    Ok(result)
+}
+
+fn read_bool(value: Option<&Value>, label: &str) -> Result<bool, String> {
+    value
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("{label} flag is invalid"))
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.bytes()
+        .zip(right.bytes())
+        .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+        == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile_blockbench;
+    use serde_json::json;
+
+    fn fixture_package() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let compiled =
+            compile_blockbench(include_bytes!("../tests/fixtures/hat.bbmodel"), "hats").unwrap();
+        let package = json!({
+            "schema": "maple.cosmetic-package",
+            "schemaVersion": 1,
+            "packageVersion": format!("sha256:{}", "a".repeat(64)),
+            "cosmeticId": "fixture_hat",
+            "category": "headwear",
+            "subcategory": "head_top",
+            "assets": {
+                "model": {
+                    "id": "runtime-model",
+                    "format": "maple-model-v1",
+                    "sha256": compiled.model_sha256,
+                    "byteLength": compiled.model_json.len(),
+                    "contentType": "application/vnd.maple.model+json"
+                },
+                "textures": [{
+                    "id": "runtime-texture",
+                    "sha256": compiled.texture_sha256,
+                    "byteLength": compiled.texture_png.len(),
+                    "contentType": "image/png",
+                    "width": 32,
+                    "height": 32
+                }]
+            },
+            "parts": [{
+                "id": "main",
+                "modelAssetId": "runtime-model",
+                "textureAssetIds": ["runtime-texture"],
+                "anchor": "head_top",
+                "transform": {
+                    "units": "model_pixel",
+                    "coordinateSpace": "anchor_local",
+                    "pivot": [1.0, 2.0, 3.0],
+                    "position": [4.0, 5.0, 6.0],
+                    "rotationDegrees": [7.0, 8.0, 9.0],
+                    "scale": [1.0, 1.0, 1.0]
+                },
+                "render": {
+                    "layer": "cutout",
+                    "firstPerson": false,
+                    "thirdPerson": true,
+                    "multiplayer": true,
+                    "armorPolicy": "allow_under_armor",
+                    "priority": 0
+                },
+                "behavior": {"type": "static_attachment"}
+            }],
+            "variants": {"supportedPlayerModels": ["classic", "slim"]},
+            "compatibility": {"supportedMinecraftVersions": ["1.21.11"], "requiredCapabilities": ["anchor.head_top"]},
+            "validation": {"compilerVersion": 1, "sourceSha256": compiled.source_sha256}
+        });
+        (
+            serde_json::to_vec(&package).unwrap(),
+            compiled.model_json,
+            compiled.texture_png,
+        )
+    }
+
+    #[test]
+    fn validates_full_package_and_preserves_normalized_attachment_metadata() {
+        let (package, model, texture) = fixture_package();
+        let loaded = load_runtime_package(&package, &model, &texture).unwrap();
+        assert_eq!(loaded.cosmetic.parts.len(), 1);
+        assert_eq!(
+            loaded.attachment.package_version,
+            format!("sha256:{}", "a".repeat(64))
+        );
+        assert_eq!(loaded.attachment.anchor, "head_top");
+        assert_eq!(loaded.attachment.pivot, [1.0, 2.0, 3.0]);
+        assert_eq!(loaded.attachment.position, [4.0, 5.0, 6.0]);
+        assert_eq!(loaded.attachment.rotation_degrees, [7.0, 8.0, 9.0]);
+        assert_eq!(loaded.attachment.layer, "cutout");
+        assert!(loaded.attachment.third_person && loaded.attachment.multiplayer);
+        assert!(loaded.preserved.get("groups").is_some_and(Value::is_array));
+        assert!(loaded
+            .preserved
+            .get("outliner")
+            .is_some_and(Value::is_array));
+        assert!(loaded
+            .preserved
+            .get("animations")
+            .is_some_and(Value::is_array));
+    }
+
+    #[test]
+    fn rejects_incompatible_package_hashes_and_unsafe_transforms() {
+        let (package, model, texture) = fixture_package();
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["assets"]["model"]["sha256"] = Value::String("b".repeat(64));
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("hash does not match")
+        );
+
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["parts"][0]["transform"]["scale"][0] = json!(0.0);
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("scale must be positive")
+        );
+
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["schemaVersion"] = json!(2);
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("unsupported Maple cosmetic package schema")
+        );
+
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["packageVersion"] = json!(format!("sha256:{}", "A".repeat(64)));
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("package revision is invalid")
+        );
+
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["assets"]["textures"] = json!([]);
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("requires one texture atlas")
+        );
+
+        let mut value: Value = serde_json::from_slice(&package).unwrap();
+        value["parts"][0]["render"]["layer"] = json!("unknown");
+        assert!(
+            load_runtime_package(&serde_json::to_vec(&value).unwrap(), &model, &texture)
+                .unwrap_err()
+                .contains("rendering layer is invalid")
+        );
+    }
+}

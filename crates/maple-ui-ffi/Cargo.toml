@@ -16,6 +16,7 @@ maple-ui-components.workspace = true
 maple-ui-scenery.workspace = true
 maple-ui-cosmetics.workspace = true
 jni.workspace = true
+serde_json = "1"
 
 # macOS copies pictures through its own command line, so that its library still links without Apple's frameworks.
 [target.'cfg(not(target_os = "macos"))'.dependencies]

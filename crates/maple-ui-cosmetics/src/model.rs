@@ -6,7 +6,13 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CUBES: usize = 512;
+const MAX_ELEMENTS: usize = 512;
+const MAX_MESH_VERTICES: usize = 2_048;
+const MAX_MESH_FACES: usize = 2_048;
+const MAX_MESH_FACE_VERTICES: usize = 32;
+const MAX_TOTAL_MESH_VERTICES: usize = 65_536;
+const MAX_TOTAL_MESH_FACES: usize = 16_384;
+const MAX_TOTAL_MESH_TRIANGLES: usize = 32_768;
 const MAX_GROUPS: usize = 128;
 const MAX_DEPTH: usize = 24;
 const MAX_PICTURES: usize = 16;
@@ -255,6 +261,25 @@ struct Cube {
     faces: [Option<Face>; 6],
 }
 
+struct Mesh {
+    origin: Point,
+    rotation: Point,
+    vertices: HashMap<String, Point>,
+    faces: Vec<MeshFace>,
+}
+
+struct MeshFace {
+    vertices: Vec<String>,
+    uv: HashMap<String, [f32; 2]>,
+    picture: Option<usize>,
+    triangles: Vec<[usize; 3]>,
+}
+
+enum Element {
+    Cube(Cube),
+    Mesh(Mesh),
+}
+
 /// The picture of a model, before several become one.
 struct Source {
     /// The size that the areas on it are measured in.
@@ -323,6 +348,64 @@ impl Shape<'_> {
         }
     }
 
+    fn add_mesh(&mut self, place: Place, placement: &Placement, mesh: &Mesh) {
+        let placement = placement.turned(mesh.origin, mesh.rotation);
+        for face in &mesh.faces {
+            let Some(source) = self.sources.get(face.picture.unwrap_or(self.default)) else {
+                continue;
+            };
+            let mut vertices: Vec<(Point, [f32; 2])> = face
+                .vertices
+                .iter()
+                .filter_map(|id| {
+                    let vertex = *mesh.vertices.get(id)?;
+                    let translated = [0, 1, 2].map(|axis| vertex[axis] + mesh.origin[axis]);
+                    let point = game(placement.point(translated));
+                    let uv = face.uv.get(id).copied().unwrap_or([0.0; 2]);
+                    Some((point, uv))
+                })
+                .collect();
+            if vertices.len() < 3 {
+                continue;
+            }
+            if vertices.len() == 4 {
+                order_quad(&mut vertices);
+            }
+            let part = match self.parts.iter().position(|(it, _)| *it == place) {
+                Some(part) => part,
+                None => {
+                    self.parts.push((place, Vec::new()));
+                    self.parts.len() - 1
+                }
+            };
+            let corners = &mut self.parts[part].1;
+            let pivot = pivot(place.bone);
+            for indices in &face.triangles {
+                let tri = [
+                    vertices[indices[0]],
+                    vertices[indices[1]],
+                    vertices[indices[2]],
+                ];
+                let ab = [0, 1, 2].map(|axis| tri[1].0[axis] - tri[0].0[axis]);
+                let ac = [0, 1, 2].map(|axis| tri[2].0[axis] - tri[0].0[axis]);
+                let normal = cross(ab, ac);
+                let length = normal.iter().map(|n| n * n).sum::<f32>().sqrt();
+                if length < 1e-6 || !length.is_finite() {
+                    continue;
+                }
+                let normal = normal.map(|n| n / length);
+                for (point, uv) in [tri[0], tri[1], tri[2], tri[2]] {
+                    corners.extend([0, 1, 2].map(|axis| (point[axis] - pivot[axis]) / 16.0));
+                    corners.extend([
+                        source.start + uv[0] / source.unit[0] * source.scale[0],
+                        uv[1] / source.unit[1] * source.scale[1],
+                    ]);
+                    corners.extend(normal);
+                }
+            }
+        }
+    }
+
     fn finish(self) -> Vec<Part> {
         self.parts
             .into_iter()
@@ -339,6 +422,235 @@ impl Shape<'_> {
             })
             .collect()
     }
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Blockbench can write the four corners of a mesh face in a non-perimeter order.
+fn order_quad<T: Clone>(vertices: &mut [(Point, T)]) {
+    let apart = |from: Point, to: Point, p: Point, q: Point| {
+        let line = [0, 1, 2].map(|axis| to[axis] - from[axis]);
+        let side = |point: Point| cross(line, [0, 1, 2].map(|axis| point[axis] - from[axis]));
+        let a = side(p);
+        let b = side(q);
+        a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>() < 0.0
+    };
+    let points = [vertices[0].0, vertices[1].0, vertices[2].0, vertices[3].0];
+    let order = if apart(points[0], points[2], points[1], points[3]) {
+        [0, 1, 2, 3]
+    } else if apart(points[0], points[1], points[2], points[3]) {
+        [0, 2, 1, 3]
+    } else {
+        [0, 1, 3, 2]
+    };
+    let original = vertices.to_vec();
+    for (at, source) in order.into_iter().enumerate() {
+        vertices[at] = original[source].clone();
+    }
+}
+
+fn cross2(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn project(point: Point, drop_axis: usize) -> [f32; 2] {
+    match drop_axis {
+        0 => [point[1], point[2]],
+        1 => [point[0], point[2]],
+        _ => [point[0], point[1]],
+    }
+}
+
+fn polygon_normal(points: &[Point]) -> Point {
+    let mut normal = [0.0; 3];
+    for index in 0..points.len() {
+        let current = points[index];
+        let next = points[(index + 1) % points.len()];
+        normal[0] += (current[1] - next[1]) * (current[2] + next[2]);
+        normal[1] += (current[2] - next[2]) * (current[0] + next[0]);
+        normal[2] += (current[0] - next[0]) * (current[1] + next[1]);
+    }
+    normal
+}
+
+fn on_segment(a: [f32; 2], b: [f32; 2], point: [f32; 2]) -> bool {
+    const EPSILON: f32 = 1e-5;
+    cross2(a, b, point).abs() <= EPSILON
+        && point[0] >= a[0].min(b[0]) - EPSILON
+        && point[0] <= a[0].max(b[0]) + EPSILON
+        && point[1] >= a[1].min(b[1]) - EPSILON
+        && point[1] <= a[1].max(b[1]) + EPSILON
+}
+
+fn segments_intersect(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    const EPSILON: f32 = 1e-5;
+    let ab_c = cross2(a, b, c);
+    let ab_d = cross2(a, b, d);
+    let cd_a = cross2(c, d, a);
+    let cd_b = cross2(c, d, b);
+    if (ab_c > EPSILON && ab_d < -EPSILON || ab_c < -EPSILON && ab_d > EPSILON)
+        && (cd_a > EPSILON && cd_b < -EPSILON || cd_a < -EPSILON && cd_b > EPSILON)
+    {
+        return true;
+    }
+    ab_c.abs() <= EPSILON && on_segment(a, b, c)
+        || ab_d.abs() <= EPSILON && on_segment(a, b, d)
+        || cd_a.abs() <= EPSILON && on_segment(c, d, a)
+        || cd_b.abs() <= EPSILON && on_segment(c, d, b)
+}
+
+fn in_triangle(point: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], orientation: f32) -> bool {
+    const EPSILON: f32 = 1e-5;
+    orientation * cross2(a, b, point) >= -EPSILON
+        && orientation * cross2(b, c, point) >= -EPSILON
+        && orientation * cross2(c, a, point) >= -EPSILON
+}
+
+/// Ear-clips a planar, cyclic polygon. Triangles and quads are normalized before this call.
+fn triangulate_polygon(points: &[Point]) -> Result<Vec<[usize; 3]>, String> {
+    const AREA_EPSILON: f32 = 1e-5;
+    const PLANAR_EPSILON: f32 = 0.02;
+    if !(3..=MAX_MESH_FACE_VERTICES).contains(&points.len()) {
+        return Err("a mesh face must have between 3 and 32 vertices".into());
+    }
+
+    let normal = polygon_normal(points);
+    let normal_length = normal.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if normal_length <= AREA_EPSILON || !normal_length.is_finite() {
+        return Err("a mesh face is degenerate".into());
+    }
+    let normal = normal.map(|value| value / normal_length);
+    if points.iter().any(|point| {
+        let distance = (0..3)
+            .map(|axis| (point[axis] - points[0][axis]) * normal[axis])
+            .sum::<f32>()
+            .abs();
+        distance > PLANAR_EPSILON
+    }) {
+        return Err("a mesh face is not planar".into());
+    }
+
+    let drop_axis = (0..3)
+        .max_by(|left, right| normal[*left].abs().total_cmp(&normal[*right].abs()))
+        .unwrap_or(2);
+    let projected: Vec<[f32; 2]> = points
+        .iter()
+        .copied()
+        .map(|point| project(point, drop_axis))
+        .collect();
+    for index in 0..projected.len() {
+        let next = (index + 1) % projected.len();
+        if (projected[index][0] - projected[next][0]).abs() <= AREA_EPSILON
+            && (projected[index][1] - projected[next][1]).abs() <= AREA_EPSILON
+        {
+            return Err("a mesh face has duplicate adjacent vertices".into());
+        }
+    }
+
+    for first in 0..projected.len() {
+        let first_next = (first + 1) % projected.len();
+        for second in first + 1..projected.len() {
+            let second_next = (second + 1) % projected.len();
+            if first == second || first_next == second || second_next == first {
+                continue;
+            }
+            if segments_intersect(
+                projected[first],
+                projected[first_next],
+                projected[second],
+                projected[second_next],
+            ) {
+                return Err("a mesh face self-intersects".into());
+            }
+        }
+    }
+
+    let signed_area = (0..projected.len())
+        .map(|index| {
+            let next = (index + 1) % projected.len();
+            projected[index][0] * projected[next][1] - projected[next][0] * projected[index][1]
+        })
+        .sum::<f32>()
+        * 0.5;
+    if signed_area.abs() <= AREA_EPSILON {
+        return Err("a mesh face has no area".into());
+    }
+    let orientation = signed_area.signum();
+    let mut remaining: Vec<usize> = (0..points.len()).collect();
+    loop {
+        let collinear = (0..remaining.len()).find(|at| {
+            let previous = remaining[(*at + remaining.len() - 1) % remaining.len()];
+            let current = remaining[*at];
+            let next = remaining[(*at + 1) % remaining.len()];
+            cross2(projected[previous], projected[current], projected[next]).abs() <= AREA_EPSILON
+        });
+        let Some(at) = collinear else { break };
+        if remaining.len() <= 3 {
+            return Err("a mesh face has a degenerate edge".into());
+        }
+        let previous = remaining[(at + remaining.len() - 1) % remaining.len()];
+        let current = remaining[at];
+        let next = remaining[(at + 1) % remaining.len()];
+        if !on_segment(projected[previous], projected[next], projected[current]) {
+            return Err("a mesh face doubles back on itself".into());
+        }
+        remaining.remove(at);
+    }
+    let mut triangles = Vec::with_capacity(points.len() - 2);
+    while remaining.len() > 3 {
+        let mut clipped = false;
+        for at in 0..remaining.len() {
+            let previous = remaining[(at + remaining.len() - 1) % remaining.len()];
+            let current = remaining[at];
+            let next = remaining[(at + 1) % remaining.len()];
+            if orientation * cross2(projected[previous], projected[current], projected[next])
+                <= AREA_EPSILON
+            {
+                continue;
+            }
+            let contains_vertex = remaining.iter().copied().any(|candidate| {
+                candidate != previous
+                    && candidate != current
+                    && candidate != next
+                    && in_triangle(
+                        projected[candidate],
+                        projected[previous],
+                        projected[current],
+                        projected[next],
+                        orientation,
+                    )
+            });
+            if contains_vertex {
+                continue;
+            }
+            triangles.push([previous, current, next]);
+            remaining.remove(at);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            return Err("a mesh face cannot be triangulated".into());
+        }
+    }
+    let final_triangle = [remaining[0], remaining[1], remaining[2]];
+    if orientation
+        * cross2(
+            projected[final_triangle[0]],
+            projected[final_triangle[1]],
+            projected[final_triangle[2]],
+        )
+        <= AREA_EPSILON
+    {
+        return Err("a mesh face has a degenerate final triangle".into());
+    }
+    triangles.push(final_triangle);
+    Ok(triangles)
 }
 
 /// The shape of Minecraft's own cape, for a picture in the same layout at any size.
@@ -384,33 +696,91 @@ pub(crate) fn read(file: &[u8], external: Option<Picture>, kind: &str) -> Result
     let root: Value =
         serde_json::from_slice(file).map_err(|error| format!("not a Blockbench model: {error}"))?;
     let root = root.as_object().ok_or("not a Blockbench model")?;
+    read_root(root, external, kind)
+}
+
+/// The compiler validates and parses the same root once, then hands it to this geometry reader.
+pub(crate) fn read_root(
+    root: &Object,
+    external: Option<Picture>,
+    kind: &str,
+) -> Result<Cosmetic, String> {
     let meta = root.get("meta").and_then(Value::as_object);
     let box_uv = meta.is_some_and(|meta| flag(meta, "box_uv", false));
 
     let elements = list(root, "elements");
-    if elements.len() > MAX_CUBES {
-        return Err(format!("the model has {} cubes", elements.len()));
+    if elements.len() > MAX_ELEMENTS {
+        return Err(format!("the model has {} elements", elements.len()));
     }
-    let mut cubes = HashMap::new();
+    let mut shapes = HashMap::new();
+    let mut texture_ids = HashMap::new();
+    let mut total_mesh_vertices = 0usize;
+    let mut total_mesh_faces = 0usize;
+    let mut total_mesh_triangles = 0usize;
+    for (index, texture) in list(root, "textures").iter().enumerate() {
+        let Some(texture) = texture.as_object() else {
+            continue;
+        };
+        if let Some(id) = texture.get("id") {
+            let key = id
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| id.as_i64().map(|id| id.to_string()));
+            if let Some(key) = key {
+                texture_ids.insert(key, index);
+            }
+        }
+        if let Some(uuid) = text(texture, "uuid") {
+            texture_ids.insert(uuid.to_owned(), index);
+        }
+    }
     let mut order = Vec::new();
     for element in elements.iter().filter_map(Value::as_object) {
         let id = text(element, "uuid").unwrap_or_default();
-        match text(element, "type").unwrap_or("cube") {
-            "cube" => {}
-            // These would leave holes that nobody can explain.
-            "mesh" => return Err("the model has a mesh; only cubes can be shown".into()),
+        let shape = match text(element, "type").unwrap_or("cube") {
+            "cube" => shown(element).then(|| Element::Cube(cube(element, box_uv, &texture_ids))),
+            "mesh" if shown(element) => {
+                let mesh = mesh(element, &texture_ids)?;
+                let mesh_triangles = mesh
+                    .faces
+                    .iter()
+                    .map(|face| face.triangles.len())
+                    .sum::<usize>();
+                total_mesh_vertices = total_mesh_vertices.saturating_add(mesh.vertices.len());
+                total_mesh_faces = total_mesh_faces.saturating_add(mesh.faces.len());
+                total_mesh_triangles = total_mesh_triangles.saturating_add(mesh_triangles);
+                if total_mesh_vertices > MAX_TOTAL_MESH_VERTICES
+                    || total_mesh_faces > MAX_TOTAL_MESH_FACES
+                    || total_mesh_triangles > MAX_TOTAL_MESH_TRIANGLES
+                {
+                    return Err("the model has too much mesh geometry".into());
+                }
+                Some(Element::Mesh(mesh))
+            }
+            "mesh" => None,
             // Such as the points that Blockbench fixes other things to.
-            _ => continue,
-        }
-        let cube = shown(element).then(|| cube(element, box_uv));
+            _ => None,
+        };
         order.push(id);
-        cubes.insert(id, cube);
+        shapes.insert(id, shape);
     }
 
-    let used: HashSet<Option<usize>> = cubes
+    let used: HashSet<Option<usize>> = shapes
         .values()
         .flatten()
-        .flat_map(|cube| cube.faces.iter().flatten().map(|face| face.picture))
+        .flat_map(|shape| match shape {
+            Element::Cube(cube) => cube
+                .faces
+                .iter()
+                .flatten()
+                .map(|face| face.picture)
+                .collect::<Vec<_>>(),
+            Element::Mesh(mesh) => mesh
+                .faces
+                .iter()
+                .map(|face| face.picture)
+                .collect::<Vec<_>>(),
+        })
         .collect();
     let (sources, default, picture) = pictures(root, meta, external, &used)?;
 
@@ -420,7 +790,7 @@ pub(crate) fn read(file: &[u8], external: Option<Picture>, kind: &str) -> Result
             .filter_map(Value::as_object)
             .filter_map(|group| Some((text(group, "uuid")?, group)))
             .collect(),
-        cubes,
+        shapes,
         count: 0,
         shape: Shape {
             sources: &sources,
@@ -438,7 +808,7 @@ pub(crate) fn read(file: &[u8], external: Option<Picture>, kind: &str) -> Result
     tree.nodes(list(root, "outliner"), &inside, 0)?;
     // Whatever the outline leaves out.
     for id in order {
-        tree.cube(id, &inside);
+        tree.element(id, &inside);
     }
     let parts = tree.shape.finish();
     if parts.is_empty() {
@@ -447,11 +817,11 @@ pub(crate) fn read(file: &[u8], external: Option<Picture>, kind: &str) -> Result
     Ok(Cosmetic { parts, picture })
 }
 
-/// Walks through the groups. A cube is taken out when it has been seen.
+/// Walks through the groups. An element is taken out when it has been seen.
 struct Tree<'a> {
     /// Since version 5 the outline only refers to the groups.
     groups: HashMap<&'a str, &'a Object>,
-    cubes: HashMap<&'a str, Option<Cube>>,
+    shapes: HashMap<&'a str, Option<Element>>,
     count: usize,
     shape: Shape<'a>,
 }
@@ -466,10 +836,15 @@ struct Inside {
 }
 
 impl<'a> Tree<'a> {
-    fn cube(&mut self, id: &str, inside: &Inside) {
-        if let Some(Some(cube)) = self.cubes.remove(id) {
+    fn element(&mut self, id: &str, inside: &Inside) {
+        if let Some(Some(shape)) = self.shapes.remove(id) {
             if inside.visible {
-                self.shape.add(inside.place, &inside.placement, &cube);
+                match shape {
+                    Element::Cube(cube) => self.shape.add(inside.place, &inside.placement, &cube),
+                    Element::Mesh(mesh) => {
+                        self.shape.add_mesh(inside.place, &inside.placement, &mesh)
+                    }
+                }
             }
         }
     }
@@ -480,7 +855,7 @@ impl<'a> Tree<'a> {
         }
         for node in nodes {
             match node {
-                Value::String(id) => self.cube(id, inside),
+                Value::String(id) => self.element(id, inside),
                 Value::Object(node) => {
                     self.count += 1;
                     if self.count > MAX_GROUPS {
@@ -597,7 +972,7 @@ fn embedded(texture: &Object) -> Result<Picture, String> {
     Picture::read(&file)
 }
 
-fn cube(element: &Object, box_uv: bool) -> Cube {
+fn cube(element: &Object, box_uv: bool, texture_ids: &HashMap<String, usize>) -> Cube {
     let (a, b) = (point(element, "from"), point(element, "to"));
     let inflate = number(element.get("inflate"))
         .unwrap_or(0.0)
@@ -608,9 +983,9 @@ fn cube(element: &Object, box_uv: bool) -> Cube {
     let faces = match sides {
         Some(sides) if !flag(element, "box_uv", box_uv) => SIDES.map(|side| {
             let side = sides.get(side)?.as_object()?;
-            face(side)
+            face(side, texture_ids)
         }),
-        _ => unfolded(element, a, b, sides),
+        _ => unfolded(element, a, b, sides, texture_ids),
     };
     Cube {
         from,
@@ -621,8 +996,132 @@ fn cube(element: &Object, box_uv: bool) -> Cube {
     }
 }
 
-fn face(side: &Object) -> Option<Face> {
-    let picture = picture_of(side)?;
+fn mesh(element: &Object, texture_ids: &HashMap<String, usize>) -> Result<Mesh, String> {
+    let raw_vertices = element
+        .get("vertices")
+        .and_then(Value::as_object)
+        .ok_or("a mesh has no vertices")?;
+    if raw_vertices.len() > MAX_MESH_VERTICES {
+        return Err(format!("a mesh has more than {MAX_MESH_VERTICES} vertices"));
+    }
+    let mut vertices = HashMap::new();
+    for (id, value) in raw_vertices {
+        if id.is_empty() || id.len() > 64 {
+            return Err("a mesh vertex ID is empty or too long".into());
+        }
+        let values = value.as_array().ok_or("a mesh vertex is malformed")?;
+        if values.len() != 3 {
+            return Err("a mesh vertex must contain three coordinates".into());
+        }
+        let point: Vec<f32> = (0..3)
+            .map(|axis| number(values.get(axis)).map(|value| value.clamp(-MAX_PLACE, MAX_PLACE)))
+            .collect::<Option<_>>()
+            .ok_or("a mesh vertex has an invalid coordinate")?;
+        vertices.insert(
+            id.clone(),
+            point.try_into().expect("three mesh coordinates"),
+        );
+    }
+
+    let raw_faces = element
+        .get("faces")
+        .or_else(|| element.get("meshFaces"))
+        .and_then(Value::as_object);
+    let raw_faces = raw_faces.ok_or("a mesh has no faces")?;
+    if raw_faces.len() > MAX_MESH_FACES {
+        return Err(format!("a mesh has more than {MAX_MESH_FACES} faces"));
+    }
+    let mut faces = Vec::new();
+    for raw_face in raw_faces.values() {
+        let face = raw_face.as_object().ok_or("a mesh face is malformed")?;
+        let raw_ids = face
+            .get("vertices")
+            .and_then(Value::as_array)
+            .ok_or("a mesh face has no vertex list")?;
+        if !(3..=MAX_MESH_FACE_VERTICES).contains(&raw_ids.len()) {
+            return Err(format!(
+                "a mesh face must contain between 3 and {MAX_MESH_FACE_VERTICES} vertices"
+            ));
+        }
+        let mut ids = Vec::with_capacity(raw_ids.len());
+        let mut unique_ids = HashSet::new();
+        for raw_id in raw_ids {
+            let id = raw_id
+                .as_str()
+                .ok_or("a mesh face vertex ID is malformed")?;
+            if !vertices.contains_key(id) {
+                return Err("a mesh face references a missing vertex".into());
+            }
+            if !unique_ids.insert(id) {
+                return Err("a mesh face repeats a vertex".into());
+            }
+            ids.push(id.to_owned());
+        }
+
+        // Blockbench can write quad vertices in any order; other polygons are expected to be cyclic.
+        if ids.len() == 4 {
+            let mut ordered: Vec<(Point, String)> = ids
+                .iter()
+                .map(|id| {
+                    (
+                        *vertices.get(id).expect("validated mesh vertex"),
+                        id.clone(),
+                    )
+                })
+                .collect();
+            order_quad(&mut ordered);
+            ids = ordered.into_iter().map(|(_, id)| id).collect();
+        }
+        let points: Vec<Point> = ids
+            .iter()
+            .map(|id| *vertices.get(id).expect("validated mesh vertex"))
+            .collect();
+        let triangles = triangulate_polygon(&points)?;
+
+        let Some(picture) = picture_of(face, texture_ids) else {
+            continue;
+        };
+        let mut uv = HashMap::new();
+        if let Some(raw_uv) = face.get("uv") {
+            let raw_uv = raw_uv
+                .as_object()
+                .ok_or("a mesh face UV map is malformed")?;
+            for id in &ids {
+                let Some(value) = raw_uv.get(id) else {
+                    continue;
+                };
+                let values = value
+                    .as_array()
+                    .ok_or("a mesh face UV coordinate is malformed")?;
+                if values.len() != 2 {
+                    return Err("a mesh face UV coordinate needs two values".into());
+                }
+                let pair: Vec<f32> = (0..2)
+                    .map(|axis| {
+                        number(values.get(axis)).map(|value| value.clamp(-65_536.0, 65_536.0))
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or("a mesh face UV coordinate is invalid")?;
+                uv.insert(id.clone(), pair.try_into().expect("two UV coordinates"));
+            }
+        }
+        faces.push(MeshFace {
+            vertices: ids,
+            uv,
+            picture,
+            triangles,
+        });
+    }
+    Ok(Mesh {
+        origin: point(element, "origin"),
+        rotation: point(element, "rotation"),
+        vertices,
+        faces,
+    })
+}
+
+fn face(side: &Object, texture_ids: &HashMap<String, usize>) -> Option<Face> {
+    let picture = picture_of(side, texture_ids)?;
     let area: Vec<f32> = side
         .get("uv")?
         .as_array()?
@@ -638,16 +1137,28 @@ fn face(side: &Object) -> Option<Face> {
 }
 
 /// None when the side is switched off, which Blockbench writes as null. Without a number the side has the default picture.
-fn picture_of(side: &Object) -> Option<Option<usize>> {
+fn picture_of(side: &Object, texture_ids: &HashMap<String, usize>) -> Option<Option<usize>> {
     match side.get("texture") {
         Some(Value::Null) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::String(key)) => key
+            .parse::<usize>()
+            .ok()
+            .or_else(|| texture_ids.get(key).copied())
+            .map(Some),
         Some(value) => Some(value.as_u64().map(|index| index as usize)),
         None => Some(None),
     }
 }
 
 /// The areas of a cube whose sides lie next to each other on the picture, as on a player's skin.
-fn unfolded(element: &Object, from: Point, to: Point, sides: Option<&Object>) -> [Option<Face>; 6] {
+fn unfolded(
+    element: &Object,
+    from: Point,
+    to: Point,
+    sides: Option<&Object>,
+    texture_ids: &HashMap<String, usize>,
+) -> [Option<Face>; 6] {
     let [width, height, depth] =
         [0, 1, 2].map(|axis| ((to[axis] - from[axis]).abs() + 1e-4).floor());
     let start = element.get("uv_offset").and_then(Value::as_array);
@@ -673,7 +1184,7 @@ fn unfolded(element: &Object, from: Point, to: Point, sides: Option<&Object>) ->
         let picture = sides
             .and_then(|sides| sides.get(SIDES[side]))
             .and_then(Value::as_object)
-            .map_or(Some(None), picture_of);
+            .map_or(Some(None), |face| picture_of(face, texture_ids));
         side += 1;
         Some(Face {
             area,
