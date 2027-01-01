@@ -456,6 +456,7 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 mod tests {
     use super::*;
     use crate::compile_blockbench;
+    use crate::{Motion, CORNER};
     use serde_json::json;
 
     fn fixture_package() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
@@ -569,20 +570,152 @@ mod tests {
     }
 
     #[test]
-    fn supports_static_wings_back_items_and_cloaks_through_the_same_attachment_path() {
-        let (base, model, texture) = fixture_package();
-        for subcategory in ["wings", "backpack", "cape"] {
+    fn validates_category_specific_geometry_texture_and_attachment_fixtures() {
+        let (base, _, _) = fixture_package();
+        let cases = [
+            (
+                "hat",
+                include_bytes!("../tests/fixtures/hat.bbmodel").as_slice(),
+                "hats",
+                "headwear",
+                "head_top",
+                "head_top",
+                vec![Motion::Still],
+            ),
+            (
+                "wings",
+                include_bytes!("../tests/fixtures/wings.bbmodel").as_slice(),
+                "back_items",
+                "back",
+                "wings",
+                "back",
+                vec![Motion::LeftWing, Motion::RightWing],
+            ),
+            (
+                "backpack",
+                include_bytes!("../tests/fixtures/backpack.bbmodel").as_slice(),
+                "back_items",
+                "back",
+                "backpack",
+                "back",
+                vec![Motion::Still],
+            ),
+            (
+                "cloak",
+                include_bytes!("../tests/fixtures/cloak.bbmodel").as_slice(),
+                "back_items",
+                "back",
+                "cape",
+                "back",
+                vec![Motion::Cape],
+            ),
+        ];
+        let mut model_hashes = std::collections::HashSet::new();
+        let mut texture_hashes = std::collections::HashSet::new();
+        for (id, source, kind, category, subcategory, anchor, expected_motions) in cases {
+            let compiled = compile_blockbench(source, kind).unwrap();
+            assert!(
+                model_hashes.insert(compiled.model_sha256.clone()),
+                "{id} reused another category's geometry"
+            );
+            assert!(
+                texture_hashes.insert(compiled.texture_sha256.clone()),
+                "{id} reused another category's texture"
+            );
+
             let mut package: Value = serde_json::from_slice(&base).unwrap();
-            package["category"] = json!("back");
+            package["cosmeticId"] = json!(format!("fixture_{id}"));
+            package["category"] = json!(category);
             package["subcategory"] = json!(subcategory);
-            package["parts"][0]["anchor"] = json!("back");
+            package["assets"]["model"]["sha256"] = json!(compiled.model_sha256);
+            package["assets"]["model"]["byteLength"] = json!(compiled.model_json.len());
+            package["assets"]["textures"][0]["sha256"] = json!(compiled.texture_sha256);
+            package["assets"]["textures"][0]["byteLength"] = json!(compiled.texture_png.len());
+            package["assets"]["textures"][0]["width"] = json!(32);
+            package["assets"]["textures"][0]["height"] = json!(32);
+            package["parts"][0]["anchor"] = json!(anchor);
+            package["parts"][0]["transform"]["pivot"] = json!([2.0, 1.0, 0.0]);
+            package["parts"][0]["transform"]["position"] = json!([1.0, 2.0, 3.0]);
+            package["parts"][0]["transform"]["rotationDegrees"] = json!([4.0, 5.0, 6.0]);
+            package["parts"][0]["transform"]["scale"] = json!([1.25, 0.75, 1.5]);
+            package["parts"][0]["render"]["layer"] = json!("translucent");
             package["compatibility"]["requiredCapabilities"] =
-                json!(["anchor.back", "behavior.static_attachment"]);
+                json!([format!("anchor.{anchor}"), "behavior.static_attachment"]);
+            package["validation"]["sourceSha256"] = json!(compiled.source_sha256);
             rehash(&mut package);
-            let loaded =
-                load_runtime_package(&serde_json::to_vec(&package).unwrap(), &model, &texture)
-                    .unwrap();
-            assert_eq!(loaded.attachment.anchor, "back");
+
+            let loaded = load_runtime_package(
+                &serde_json::to_vec(&package).unwrap(),
+                &compiled.model_json,
+                &compiled.texture_png,
+            )
+            .unwrap();
+            assert_eq!(loaded.attachment.anchor, anchor, "{id} anchor");
+            assert_eq!(loaded.attachment.pivot, [2.0, 1.0, 0.0], "{id} pivot");
+            assert_eq!(loaded.attachment.position, [1.0, 2.0, 3.0], "{id} position");
+            assert_eq!(
+                loaded.attachment.rotation_degrees,
+                [4.0, 5.0, 6.0],
+                "{id} orientation"
+            );
+            assert_eq!(loaded.attachment.scale, [1.25, 0.75, 1.5], "{id} scale");
+            assert_eq!(
+                loaded.attachment.layer, "translucent",
+                "{id} transparency layer"
+            );
+            assert!(loaded.preserved.get("groups").is_some_and(Value::is_array));
+            assert!(package["variants"]["supportedPlayerModels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "classic"));
+            assert!(package["variants"]["supportedPlayerModels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "slim"));
+            assert!(
+                expected_motions.iter().all(|motion| loaded
+                    .cosmetic
+                    .parts
+                    .iter()
+                    .any(|part| part.motion == *motion)),
+                "{id} motions"
+            );
+            assert!(
+                loaded.cosmetic.parts.iter().all(|part| {
+                    part.corners.chunks_exact(CORNER).all(|corner| {
+                        (0.0..=1.0).contains(&corner[3]) && (0.0..=1.0).contains(&corner[4])
+                    })
+                }),
+                "{id} texture coordinates"
+            );
+            assert!(
+                loaded.cosmetic.parts.iter().any(|part| {
+                    let uv: std::collections::HashSet<_> = part
+                        .corners
+                        .chunks_exact(CORNER)
+                        .map(|corner| (corner[3].to_bits(), corner[4].to_bits()))
+                        .collect();
+                    uv.len() >= 4
+                }),
+                "{id} has mapped faces"
+            );
+            let alpha: std::collections::HashSet<u8> = loaded
+                .cosmetic
+                .picture
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| pixel[3])
+                .collect();
+            if id == "hat" {
+                assert!(alpha.contains(&255), "{id} opaque texture pixels");
+            } else {
+                assert!(
+                    alpha.contains(&0) && alpha.contains(&128) && alpha.contains(&255),
+                    "{id} transparency and translucency"
+                );
+            }
         }
     }
 
