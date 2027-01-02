@@ -1,6 +1,7 @@
-//! Generated from Maple-Website/src/design/maple-design-tokens.json. Do not edit by hand.
+//! Marked shared constants are generated; remaining tokens are Maple-UI-owned extensions.
 use crate::Color;
 
+// BEGIN MAPLE WEBSITE SHARED TOKENS
 pub const LIGHT_BACKGROUND_PRIMARY: Color = Color(0xFFFFF3EC);
 pub const LIGHT_BACKGROUND_SECONDARY: Color = Color(0xFFFFE6D8);
 pub const LIGHT_SURFACE: Color = Color(0xFFFFFFFF);
@@ -23,6 +24,12 @@ pub const DARK_ACCENT_SOFT: Color = Color(0xFFF09A5A);
 pub const DARK_TEXT_PRIMARY: Color = Color(0xFFF5F3F1);
 pub const DARK_TEXT_SECONDARY: Color = Color(0xFFA5A09B);
 pub const DARK_BORDER_ARGB: Color = Color(0xFF302A27);
+pub const SPACE: [f32; 6] = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0];
+pub const CONTROL_RADIUS: f32 = 12.0;
+pub const CARD_RADIUS: f32 = 12.0;
+pub const PANEL_RADIUS: f32 = 16.0;
+pub const CONTROL_HEIGHT: f32 = 40.0;
+// END MAPLE WEBSITE SHARED TOKENS
 pub const WEBSITE_SPACING_1: f32 = 4.0;
 pub const WEBSITE_SPACING_2: f32 = 8.0;
 pub const WEBSITE_SPACING_3: f32 = 12.0;
